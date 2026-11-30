@@ -39,6 +39,8 @@ const SEARCH_DEBOUNCE_MS = 200;
 export function AttachmentGalleryView({
   environmentId,
   projectId = null,
+  initialQuery = "",
+  initialKind = "all",
   variant,
   scrollRoot = null,
   pageSize,
@@ -48,6 +50,8 @@ export function AttachmentGalleryView({
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId?: ProjectId | null;
+  readonly initialQuery?: string;
+  readonly initialKind?: AttachmentLibraryKind;
   readonly variant: "inline" | "modal";
   readonly scrollRoot?: HTMLElement | null;
   readonly pageSize?: number;
@@ -63,9 +67,9 @@ export function AttachmentGalleryView({
   });
 
   const limit = pageSize ?? (variant === "inline" ? DEFAULT_INLINE_LIMIT : DEFAULT_MODAL_LIMIT);
-  const [queryInput, setQueryInput] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [kind, setKind] = useState<AttachmentLibraryKind>("all");
+  const [queryInput, setQueryInput] = useState(initialQuery);
+  const [debouncedQuery, setDebouncedQuery] = useState(() => initialQuery.trim());
+  const [kind, setKind] = useState<AttachmentLibraryKind>(initialKind);
   const [scope, setScope] = useState<"all" | "project">(() =>
     variant === "modal" && projectId !== null ? "project" : "all",
   );

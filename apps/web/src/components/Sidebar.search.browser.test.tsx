@@ -1,18 +1,38 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  type AttachmentLibraryGetUsagesInput,
+  type AttachmentLibraryGroupItem,
+  type AttachmentLibraryListInput,
+  ChatAttachmentId,
+  MessageId,
+  ORCHESTRATION_V2_WS_METHODS,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import {
+  closeAttachmentInspector,
+  closeMediaGallery,
+  useMediaGalleryStore,
+} from "~/components/chat/mediaGalleryStore";
 import * as primaryAuth from "~/environments/primary/auth";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
+  answerRpc,
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  PROJECT_ID,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
@@ -29,6 +49,116 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   ]);
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
+
+const AT = "2026-03-17T19:12:28.000Z";
+const SAMPLE_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+function pngResponse() {
+  const bytes = Uint8Array.from(atob(SAMPLE_PNG_BASE64), (ch) => ch.charCodeAt(0));
+  return new Response(bytes, { status: 200, headers: { "content-type": "image/png" } });
+}
+
+function makeMediaItem(input: {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly isImage: boolean;
+  readonly threadId: ThreadId;
+  readonly threadTitle: string;
+  readonly usageCount?: number;
+}): AttachmentLibraryGroupItem {
+  return {
+    groupKey: `group-${input.id}`,
+    attachmentType: input.isImage ? "image" : "file",
+    isImage: input.isImage,
+    name: input.name,
+    mimeType: input.mimeType,
+    sizeBytes: 2048,
+    fileAvailable: true,
+    dimensions: input.isImage ? { width: 800, height: 600 } : null,
+    attachmentId: ChatAttachmentId.make(input.id),
+    latestUsedAt: AT,
+    firstUsedAt: AT,
+    usageCount: input.usageCount ?? 1,
+    threadCount: input.usageCount ?? 1,
+    latestUsage: {
+      projectId: PROJECT_ID,
+      projectTitle: "render",
+      threadTitle: input.threadTitle,
+      threadArchived: false,
+      createdAt: AT,
+      promptSnippet: `Inspect ${input.name}`,
+      threadId: input.threadId,
+      messageId: MessageId.make(`message-${input.id}`),
+    },
+  };
+}
+
+function sidebarSearchMediaScope() {
+  return {
+    [Symbol.dispose]() {
+      closeAttachmentInspector();
+      closeMediaGallery();
+    },
+  };
+}
+
+function mockUsagesRpc(items: ReadonlyArray<AttachmentLibraryGroupItem>) {
+  return answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.getAttachmentUsages,
+    (payload: AttachmentLibraryGetUsagesInput) => {
+      const matched = items.find((item) => item.groupKey === payload.groupKey) ?? items[0]!;
+      return Effect.succeed({
+        groupKey: matched.groupKey,
+        attachmentType: matched.attachmentType,
+        isImage: matched.isImage,
+        name: matched.name,
+        mimeType: matched.mimeType,
+        sizeBytes: matched.sizeBytes,
+        fileAvailable: matched.fileAvailable,
+        dimensions: matched.dimensions,
+        representativeAttachmentId: matched.attachmentId,
+        totalUsages: matched.usageCount,
+        totalThreads: matched.threadCount,
+        nextCursor: null,
+        usages: [
+          {
+            occurrenceKey: `occ-${matched.groupKey}`,
+            attachmentId: matched.attachmentId,
+            attachmentName: matched.name,
+            mimeType: matched.mimeType,
+            sizeBytes: matched.sizeBytes,
+            fileAvailable: matched.fileAvailable,
+            displayThreadId: matched.latestUsage.threadId,
+            sourceThreadId: matched.latestUsage.threadId,
+            inherited: false,
+            projectId: matched.latestUsage.projectId,
+            projectTitle: matched.latestUsage.projectTitle,
+            threadTitle: matched.latestUsage.threadTitle,
+            threadArchived: false,
+            threadBranch: "main",
+            messageRole: "user" as const,
+            createdBy: "user" as const,
+            createdAt: AT,
+            target: {
+              kind: "sent-message" as const,
+              turnItemId: TurnItemId.make(`turn-item-${matched.attachmentId}`),
+              attachmentId: matched.attachmentId,
+            },
+            runId: RunId.make(`run-${matched.attachmentId}`),
+            turnNumber: 1,
+            promptSnippet: matched.latestUsage.promptSnippet,
+            assistantReplySnippet: "Checked asset placement in the workspace.",
+            runStatus: "completed" as const,
+            editedFileCount: 1,
+            toolCallCount: 2,
+          },
+        ],
+      });
+    },
+  );
+}
 
 it("keeps the search query and results after opening a result", async () => {
   const first = threadWithHistory("search-first", 1);
@@ -62,4 +192,261 @@ it("keeps the search query and results after opening a result", async () => {
   });
   await expect.element(search).toHaveValue("search-");
   await expect.element(results.getByRole("option")).toHaveLength(2);
+});
+
+it("reveals an image selector dropdown when sidebar Search is focused", async () => {
+  using _scope = sidebarSearchMediaScope();
+  const thread = threadWithHistory("alpha-thread", 1);
+  const items = [
+    makeMediaItem({
+      id: "hero",
+      name: "hero-banner.png",
+      mimeType: "image/png",
+      isImage: true,
+      threadId: thread.id,
+      threadTitle: thread.title,
+      usageCount: 2,
+    }),
+    makeMediaItem({
+      id: "dark-preview",
+      name: "dark-preview.png",
+      mimeType: "image/png",
+      isImage: true,
+      threadId: thread.id,
+      threadTitle: thread.title,
+    }),
+    makeMediaItem({
+      id: "notes",
+      name: "design-notes.pdf",
+      mimeType: "application/pdf",
+      isImage: false,
+      threadId: thread.id,
+      threadTitle: thread.title,
+    }),
+  ];
+  const recordedListInputs: Array<AttachmentLibraryListInput> = [];
+
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    attachmentLibrary: true,
+    onFetch: (url) => (url.pathname === "/api/assets/fake" ? pngResponse() : null),
+  });
+  using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+    Effect.succeed({ relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 }),
+  );
+  using _listRpc = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.listAttachments,
+    (payload: AttachmentLibraryListInput) => {
+      recordedListInputs.push(payload);
+      const filtered = items.filter((item) => (payload.kind === "images" ? item.isImage : true));
+      return Effect.succeed({
+        items: filtered.slice(0, payload.limit ?? 6),
+        nextCursor: null,
+        totalCount: filtered.length,
+        revision: 1,
+      });
+    },
+  );
+  using _usagesRpc = mockUsagesRpc(items);
+
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  using _auth = vi
+    .spyOn(primaryAuth, "resolveInitialServerAuthGateState")
+    .mockResolvedValue({ status: "authenticated" });
+
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+
+  await vi.waitFor(() => {
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${thread.id}`);
+  });
+
+  const search = screen.getByRole("combobox", { name: "Search threads" });
+  await userEvent.click(search);
+
+  await expect.element(page.getByText("Recent images")).toBeVisible();
+  expect(document.querySelector('[data-sidebar-search-image-dropdown="true"]')).not.toBeNull();
+  expect(recordedListInputs.some((entry) => entry.kind === "images" && entry.limit === 6)).toBe(
+    true,
+  );
+  await expect.element(page.getByRole("button", { name: /hero-banner\.png/ })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /design-notes\.pdf/ }))
+    .not.toBeInTheDocument();
+
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-sidebar-search-image-dropdown="true"]')).toBeNull();
+  });
+  await expect.element(search).toHaveValue("");
+
+  await userEvent.click(search);
+  await expect.element(page.getByText("Recent images")).toBeVisible();
+
+  await userEvent.click(page.getByRole("button", { name: /hero-banner\.png/ }));
+  await expect.element(page.getByText("Conversation moments")).toBeVisible();
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-sidebar-search-image-dropdown="true"]')).toBeNull();
+  });
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByText("Conversation moments")).not.toBeInTheDocument();
+
+  await userEvent.click(search);
+  await expect.element(page.getByText("Recent images")).toBeVisible();
+  const dropdown = document.querySelector<HTMLElement>(
+    '[data-sidebar-search-image-dropdown="true"]',
+  )!;
+  const viewAllButton = Array.from(dropdown.querySelectorAll("button")).find((button) =>
+    button.textContent?.includes("View all"),
+  )!;
+  await userEvent.click(viewAllButton);
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-media-gallery-dialog="true"]')).not.toBeNull();
+    expect(useMediaGalleryStore.getState().galleryModal.initialKind).toBe("images");
+  });
+
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-media-gallery-dialog="true"]')).toBeNull();
+  });
+});
+
+it("shows matching uploads above thread search results without altering thread listbox options", async () => {
+  using _scope = sidebarSearchMediaScope();
+  const heroThread = threadWithHistory("hero-thread", 1);
+  const footerThread = threadWithHistory("footer-thread", 1);
+  const items = [
+    makeMediaItem({
+      id: "hero",
+      name: "hero-banner.png",
+      mimeType: "image/png",
+      isImage: true,
+      threadId: heroThread.id,
+      threadTitle: heroThread.title,
+    }),
+    makeMediaItem({
+      id: "spec",
+      name: "hero-spec.pdf",
+      mimeType: "application/pdf",
+      isImage: false,
+      threadId: heroThread.id,
+      threadTitle: heroThread.title,
+    }),
+    makeMediaItem({
+      id: "footer",
+      name: "footer-bg.png",
+      mimeType: "image/png",
+      isImage: true,
+      threadId: footerThread.id,
+      threadTitle: footerThread.title,
+    }),
+  ];
+  const recordedListInputs: Array<AttachmentLibraryListInput> = [];
+
+  using _environment = installFakeEnvironment([heroThread, footerThread], {
+    acceptCommands: true,
+    attachmentLibrary: true,
+    onFetch: (url) => (url.pathname === "/api/assets/fake" ? pngResponse() : null),
+  });
+  using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+    Effect.succeed({ relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 }),
+  );
+  using _listRpc = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.listAttachments,
+    (payload: AttachmentLibraryListInput) => {
+      recordedListInputs.push(payload);
+      const filtered = items.filter((item) => {
+        if (payload.kind === "images" && !item.isImage) return false;
+        if (payload.kind === "files" && item.isImage) return false;
+        if (
+          payload.query &&
+          !item.name.toLowerCase().includes(payload.query.toLowerCase()) &&
+          !item.latestUsage.threadTitle.toLowerCase().includes(payload.query.toLowerCase())
+        ) {
+          return false;
+        }
+        return true;
+      });
+      return Effect.succeed({
+        items: filtered.slice(0, payload.limit ?? 6),
+        nextCursor: null,
+        totalCount: filtered.length,
+        revision: 1,
+      });
+    },
+  );
+  using _usagesRpc = mockUsagesRpc(items);
+
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  using _auth = vi
+    .spyOn(primaryAuth, "resolveInitialServerAuthGateState")
+    .mockResolvedValue({ status: "authenticated" });
+
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${footerThread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+
+  await vi.waitFor(() => {
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${footerThread.id}`);
+  });
+
+  const search = screen.getByRole("combobox", { name: "Search threads" });
+  const results = screen.getByRole("listbox", { name: "Thread search results" });
+
+  await userEvent.click(search);
+  await expect.element(page.getByText("Recent images")).toBeVisible();
+
+  await userEvent.fill(search, "hero");
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-sidebar-search-image-dropdown="true"]')).toBeNull();
+    expect(document.querySelector('[data-sidebar-search-media-results="true"]')).not.toBeNull();
+    expect(
+      recordedListInputs.some(
+        (entry) => entry.kind === "all" && entry.query === "hero" && entry.limit === 6,
+      ),
+    ).toBe(true);
+  });
+
+  await expect.element(page.getByText("Uploads", { exact: true })).toBeVisible();
+  await expect.element(results.getByRole("option")).toHaveLength(1);
+  await expect.element(page.getByRole("button", { name: /hero-spec\.pdf/ })).toBeVisible();
+
+  await userEvent.click(page.getByRole("button", { name: /hero-spec\.pdf/ }));
+  await expect.element(page.getByText("Conversation moments")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByText("Conversation moments")).not.toBeInTheDocument();
+
+  const mediaSection = document.querySelector<HTMLElement>(
+    '[data-sidebar-search-media-results="true"]',
+  )!;
+  const viewAllButton = Array.from(mediaSection.querySelectorAll("button")).find((button) =>
+    button.textContent?.includes("View all"),
+  )!;
+  await userEvent.click(viewAllButton);
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-media-gallery-dialog="true"]')).not.toBeNull();
+  });
+  await expect.element(page.getByLabelText("Search uploads")).toHaveValue("hero");
+
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-media-gallery-dialog="true"]')).toBeNull();
+  });
 });

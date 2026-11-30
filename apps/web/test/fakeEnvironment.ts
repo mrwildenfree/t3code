@@ -491,6 +491,27 @@ const publishServerConfig = () => {
   }
 };
 
+const makeShellSnapshot = () => ({
+  schemaVersion: 1 as const,
+  snapshotSequence: sequence,
+  projects,
+  threads: threads
+    .filter((thread) => !thread.olderSettled && thread.archivedAt == null)
+    .map(shellOf),
+  archivedThreads: threads.filter((thread) => thread.archivedAt != null).map(shellOf),
+});
+
+const publishShellSnapshot = () => {
+  if (shellSubscriber === null) return;
+  sequence += 1;
+  Effect.runSync(
+    Queue.offerAll(shellSubscriber, [
+      { kind: "snapshot", snapshot: makeShellSnapshot() },
+      { kind: "synchronized" },
+    ]),
+  );
+};
+
 const handlers: Record<string, (input: never) => unknown> = {
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
   // later command on its thread. Accepted commands' events never arrive.
@@ -539,15 +560,7 @@ const handlers: Record<string, (input: never) => unknown> = {
       [
         {
           kind: "snapshot",
-          snapshot: {
-            schemaVersion: 1,
-            snapshotSequence: sequence,
-            projects,
-            threads: threads
-              .filter((thread) => !thread.olderSettled && thread.archivedAt == null)
-              .map(shellOf),
-            archivedThreads: threads.filter((thread) => thread.archivedAt != null).map(shellOf),
-          },
+          snapshot: makeShellSnapshot(),
         },
         { kind: "synchronized" },
       ],
@@ -699,6 +712,7 @@ export function installFakeEnvironment(
       workspaceRoot: `/workspace/${extra.title}`,
     })),
   ];
+  publishShellSnapshot();
   holdCommand = options?.holdCommand ?? (() => false);
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);

@@ -1,4 +1,9 @@
-import type { AttachmentLibraryGroupItem, EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type {
+  AttachmentLibraryGroupItem,
+  AttachmentLibraryKind,
+  EnvironmentId,
+  ProjectId,
+} from "@t3tools/contracts";
 import { create } from "zustand";
 
 export interface MediaGalleryModalState {
@@ -6,6 +11,8 @@ export interface MediaGalleryModalState {
   readonly environmentId: EnvironmentId | null;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly initialProjectId: ProjectId | null;
+  readonly initialQuery: string;
+  readonly initialKind: AttachmentLibraryKind;
 }
 
 export interface AttachmentInspectorFilters {
@@ -32,6 +39,8 @@ const INITIAL_MEDIA_GALLERY_STATE: MediaGalleryStoreState = {
     environmentId: null,
     selectedEnvironmentId: null,
     initialProjectId: null,
+    initialQuery: "",
+    initialKind: "all",
   },
   inspector: null,
 };
@@ -43,6 +52,8 @@ export const useMediaGalleryStore = create<MediaGalleryStoreState>(
 export function openMediaGallery(input?: {
   readonly environmentId?: EnvironmentId | null;
   readonly initialProjectId?: ProjectId | null;
+  readonly initialQuery?: string;
+  readonly initialKind?: AttachmentLibraryKind;
 }): void {
   const requestedEnvironmentId = input?.environmentId ?? null;
   useMediaGalleryStore.setState((current) => ({
@@ -52,6 +63,8 @@ export function openMediaGallery(input?: {
       environmentId: requestedEnvironmentId,
       selectedEnvironmentId: requestedEnvironmentId,
       initialProjectId: input?.initialProjectId ?? null,
+      initialQuery: input?.initialQuery ?? "",
+      initialKind: input?.initialKind ?? "all",
     },
   }));
 }
@@ -74,6 +87,8 @@ export function closeMediaGallery(): void {
       environmentId: null,
       selectedEnvironmentId: null,
       initialProjectId: null,
+      initialQuery: "",
+      initialKind: "all",
     },
   }));
 }

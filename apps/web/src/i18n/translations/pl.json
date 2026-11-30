@@ -1,4 +1,7 @@
 {
+  "2929893a9a6be258": "{name} ({threads, plural, one {{threads} wątek} few {{threads} wątki} many {{threads} wątków} other {{threads} wątków}})",
+  "081c33f3e7539c36": "Pasujące przesłane pliki",
+  "ba2d6f57924cc6c8": "Przesłane",
   "2c94691907fa8422": "Ten wątek jest zarchiwizowany. Przywróć go z archiwum, aby kontynuować rozmowę.",
   "bcb4f16ad4b71c68": "Przywróć ten wątek z archiwum, aby wysyłać wiadomości.",
   "4f10e7a23b9185ea": "Przywróć z archiwum",

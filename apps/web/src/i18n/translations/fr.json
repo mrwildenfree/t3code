@@ -1,4 +1,7 @@
 {
+  "2929893a9a6be258": "{name} ({threads, plural, one {{threads} fil} other {{threads} fils}})",
+  "081c33f3e7539c36": "Envois correspondants",
+  "ba2d6f57924cc6c8": "Envois",
   "2c94691907fa8422": "Ce fil est archivé. Désarchivez-le pour poursuivre la conversation.",
   "bcb4f16ad4b71c68": "Désarchivez ce fil pour envoyer des messages.",
   "4f10e7a23b9185ea": "Désarchiver",

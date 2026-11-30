@@ -87,13 +87,15 @@ export function MediaGalleryDialogHost() {
             <div ref={setScrollRoot} className="min-h-0 flex-1 overflow-y-auto pe-1">
               {activeEnvironmentId !== null ? (
                 <AttachmentGalleryView
-                  key={`${activeEnvironmentId}:${galleryModal.initialProjectId ?? ""}`}
+                  key={`${activeEnvironmentId}:${galleryModal.initialProjectId ?? ""}:${galleryModal.initialQuery}:${galleryModal.initialKind}`}
                   environmentId={activeEnvironmentId}
                   projectId={
                     activeEnvironmentId === galleryModal.environmentId
                       ? galleryModal.initialProjectId
                       : null
                   }
+                  initialQuery={galleryModal.initialQuery}
+                  initialKind={galleryModal.initialKind}
                   variant="modal"
                   scrollRoot={scrollRoot}
                 />

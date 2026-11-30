@@ -2,6 +2,7 @@ import { useGT } from "gt-react";
 import { SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
   type ComponentProps,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -21,9 +22,14 @@ export interface SidebarThreadHeaderProps {
   newThreadShortcutLabel: string | null | undefined;
   newThreadInProjectShortcutLabel: string | null | undefined;
   showNewThreadInProjectHint: boolean;
+  headerRowRef?: RefObject<HTMLDivElement | null>;
+  searchBoxRef?: RefObject<HTMLDivElement | null>;
   searchInputRef: RefObject<HTMLInputElement | null>;
   searchQuery: string;
   onSearchQueryChange: (value: string) => void;
+  onSearchClick?: () => void;
+  onSearchFocus?: (event: ReactFocusEvent<HTMLInputElement>) => void;
+  onSearchBlur?: (event: ReactFocusEvent<HTMLInputElement>) => void;
   onSearchKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   isSearching: boolean;
   searchResultCount: number;
@@ -39,9 +45,14 @@ export function SidebarThreadHeader({
   newThreadShortcutLabel,
   newThreadInProjectShortcutLabel,
   showNewThreadInProjectHint,
+  headerRowRef,
+  searchBoxRef,
   searchInputRef,
   searchQuery,
   onSearchQueryChange,
+  onSearchClick,
+  onSearchFocus,
+  onSearchBlur,
   onSearchKeyDown,
   isSearching,
   searchResultCount,
@@ -57,8 +68,11 @@ export function SidebarThreadHeader({
     : gt("New thread");
 
   return (
-    <div className="flex items-center gap-1">
-      <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
+    <div ref={headerRowRef} className="flex items-center gap-1">
+      <div
+        ref={searchBoxRef}
+        className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70"
+      >
         <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
         <SidebarInput
           ref={searchInputRef}
@@ -66,6 +80,9 @@ export function SidebarThreadHeader({
           type="search"
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
+          onClick={onSearchClick}
+          onFocus={onSearchFocus}
+          onBlur={onSearchBlur}
           onKeyDown={onSearchKeyDown}
           placeholder={gt("Search", { $context: "search field placeholder" })}
           aria-label={gt("Search threads")}
