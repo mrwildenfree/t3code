@@ -64,6 +64,8 @@ import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, V2ItemInspector } from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
+  isTimelineAttachmentJumpHighlighted,
+  TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
   TimelineRowCtx,
   TimelineRowActivityCtx,
   WorkGroupViewCtx,
@@ -369,6 +371,16 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const [expanded, setExpanded] = useState(
     () => groupView?.state.expandedEntries.has(workEntry.id) ?? false,
   );
+  const [jumpExpandedRequestId, setJumpExpandedRequestId] = useState<string | null>(null);
+  const jumpTargetsEntry =
+    ctx.jumpHighlight?.entryId === workEntry.id ? ctx.jumpHighlight.requestId : null;
+  if (jumpTargetsEntry !== null && jumpExpandedRequestId !== jumpTargetsEntry) {
+    setJumpExpandedRequestId(jumpTargetsEntry);
+    if (!expanded) {
+      setExpanded(true);
+      groupView?.state.expandedEntries.add(workEntry.id);
+    }
+  }
   const syncLayout = useSyncLayout();
   const toggleExpanded = () => {
     const next = !expanded;
@@ -779,7 +791,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         </WorkLogDetails>
       ) : null}
       {expanded && workEntry.questionAnswer ? (
-        <QuestionAnswerHistory answer={workEntry.questionAnswer} />
+        <QuestionAnswerHistory answer={workEntry.questionAnswer} workEntryId={workEntry.id} />
       ) : null}
       {expanded && isReasoning ? <ReasoningTraceContent entries={[workEntry]} /> : null}
       {expanded &&
@@ -824,10 +836,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
 
 function QuestionAnswerHistory({
   answer,
+  workEntryId,
 }: {
   answer: import("@t3tools/contracts").UserInputAttachmentAnswerPayload;
+  workEntryId: string;
 }) {
-  const { activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const { activeThreadEnvironmentId, jumpHighlight } = use(TimelineRowCtx);
   const attachments = Object.values(answer.attachmentsByQuestionId).flat();
   const resources = attachments.map((attachment) => ({
     _tag: "attachment" as const,
@@ -855,28 +869,48 @@ function QuestionAnswerHistory({
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">
-            {(answer.attachmentsByQuestionId[questionId] ?? []).map((attachment) => {
-              const url = urls[attachments.indexOf(attachment)];
-              return (
-                <a
-                  key={attachment.id}
-                  href={url ?? undefined}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-sm underline"
-                >
-                  {attachment.type === "image" && url ? (
-                    <img
-                      src={url}
-                      alt={attachment.name}
-                      className="h-20 max-w-32 rounded object-contain"
-                    />
-                  ) : (
-                    attachment.name
-                  )}
-                </a>
-              );
-            })}
+            {(() => {
+              const seenCounts = new Map<string, number>();
+              return (answer.attachmentsByQuestionId[questionId] ?? []).map((attachment) => {
+                const url = urls[attachments.indexOf(attachment)];
+                const occurrence = seenCounts.get(attachment.id) ?? 0;
+                seenCounts.set(attachment.id, occurrence + 1);
+                const highlighted = isTimelineAttachmentJumpHighlighted(
+                  jumpHighlight,
+                  { entryId: workEntryId, questionId },
+                  attachment.id,
+                );
+                return (
+                  <a
+                    key={
+                      occurrence === 0
+                        ? `${questionId}:${attachment.id}`
+                        : `${questionId}:${attachment.id}:${occurrence}`
+                    }
+                    data-attachment-jump-id={attachment.id}
+                    data-attachment-jump-question-id={questionId}
+                    data-jump-highlighted={highlighted ? "true" : undefined}
+                    href={url ?? undefined}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={cn(
+                      "inline-block rounded text-sm underline",
+                      highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+                    )}
+                  >
+                    {attachment.type === "image" && url ? (
+                      <img
+                        src={url}
+                        alt={attachment.name}
+                        className="h-20 max-w-32 rounded object-contain"
+                      />
+                    ) : (
+                      attachment.name
+                    )}
+                  </a>
+                );
+              });
+            })()}
           </div>
         </div>
       ))}

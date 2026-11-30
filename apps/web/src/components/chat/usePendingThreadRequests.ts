@@ -274,6 +274,7 @@ function makePendingCustomAnswerSetter(input: {
 
 export function usePendingThreadRequests(input: {
   readonly environmentId: EnvironmentId;
+  readonly canOperateThread?: boolean;
   readonly activeThreadId: ThreadId | null;
   readonly serverProjection: ThreadStructure | null;
   readonly supportsQuestionAttachments: boolean;
@@ -285,6 +286,7 @@ export function usePendingThreadRequests(input: {
 }) {
   const {
     environmentId,
+    canOperateThread = true,
     activeThreadId,
     serverProjection,
     supportsQuestionAttachments,
@@ -356,7 +358,11 @@ export function usePendingThreadRequests(input: {
     decision: ProviderApprovalDecision,
     feedback?: string,
   ) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+    if (
+      !activeThreadId ||
+      !canOperateThread ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
       return;
     if (
       pendingApprovals.find((approval) => approval.requestId === requestId)?.responseCapability !==
@@ -392,7 +398,11 @@ export function usePendingThreadRequests(input: {
     requestId: RuntimeRequestId,
     answers: Record<string, unknown>,
   ) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+    if (
+      !activeThreadId ||
+      !canOperateThread ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
       return;
     const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
     if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
@@ -500,7 +510,12 @@ export function usePendingThreadRequests(input: {
   };
 
   const onDismissUserInput = async (requestId: RuntimeRequestId) => {
-    if (!activeThreadId) return;
+    if (
+      !activeThreadId ||
+      !canOperateThread ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
+      return;
 
     setRespondingUserInputRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
@@ -532,7 +547,7 @@ export function usePendingThreadRequests(input: {
   };
 
   const onSelectActivePendingUserInputOption = (questionId: string, optionValue: string) => {
-    if (!activePendingUserInput) {
+    if (!activePendingUserInput || !canOperateThread) {
       return;
     }
     // The option replaces the custom answer. Anything typed there is the
@@ -636,7 +651,11 @@ export function usePendingThreadRequests(input: {
   });
 
   const onAdvanceActivePendingUserInput = () => {
-    if (!activePendingUserInput || activePendingUserInput.responseCapability === "not_resumable") {
+    if (
+      !canOperateThread ||
+      !activePendingUserInput ||
+      activePendingUserInput.responseCapability === "not_resumable"
+    ) {
       return;
     }
     const { activePendingProgress, activePendingResolvedAnswers } =

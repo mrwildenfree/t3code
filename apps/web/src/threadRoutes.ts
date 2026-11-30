@@ -35,6 +35,8 @@ export function resolveThreadRouteRenderState(input: {
   serverThreadDeleted: boolean;
   unlistedThreadDetail: EnvironmentThreadState;
   draftThreadExists: boolean;
+  /** Archived threads remain inspectable when reached explicitly (e.g. jump-to-moment). */
+  allowArchived?: boolean;
   /** The app has no enabled connection to the thread's environment, so its shell never goes live. */
   environmentUnreachable?: boolean;
 }): ThreadRouteRenderState {
@@ -55,7 +57,8 @@ export function resolveThreadRouteRenderState(input: {
   if (projection === null) {
     return "loading";
   }
-  return projection.thread.deletedAt !== null || projection.thread.archivedAt !== null
+  return projection.thread.deletedAt !== null ||
+    (projection.thread.archivedAt !== null && input.allowArchived !== true)
     ? "missing"
     : "ready";
 }

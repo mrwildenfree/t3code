@@ -842,6 +842,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("command menu dollar $ slash /")],
   },
   {
+    id: "show-recent-uploads-on-new-threads",
+    title: msg("Show recent uploads on new threads"),
+    to: "/settings/chat",
+    searchTerms: [msg("recent uploads media gallery images files attachments new thread hero")],
+  },
+  {
     id: "composer-rich-text",
     title: msg("Rich text composer"),
     to: "/settings/chat",

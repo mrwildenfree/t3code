@@ -49,6 +49,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthSourceControlWriteScope,
   AuthFilesystemReadScope,
   type DesktopWslState,
@@ -72,6 +73,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  ImagesIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -88,6 +90,7 @@ import {
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
+import { openMediaGallery, useMediaGalleryStore } from "./chat/mediaGalleryStore";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
 import {
@@ -129,7 +132,11 @@ import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
-import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentsWithScope,
+  useEnvironmentScope,
+} from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -407,6 +414,7 @@ function CommandPaletteDialog(props: {
       data-palette-mode={props.mode}
       data-testid="command-palette"
       finalFocus={() => {
+        if (useMediaGalleryStore.getState().galleryModal.open) return false;
         if (restoreWorkspaceFocusFromPalette()) return false;
         const returnFocus = getCommandPaletteReturnFocus();
         if (returnFocus === false) return false;
@@ -514,6 +522,7 @@ function OpenCommandPaletteDialog(props: {
     reportFailure: false,
   });
   const { environments } = useEnvironments();
+  const readableEnvironmentIds = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
@@ -1707,6 +1716,51 @@ function OpenCommandPaletteDialog(props: {
       openChildSearch("content", { query, linkedThreadSearch });
     },
   });
+
+  const galleryEligibleEnvironments = environments.filter(
+    (env) =>
+      env.serverConfig?.environment.capabilities.attachmentLibrary === true &&
+      readableEnvironmentIds.has(env.environmentId),
+  );
+  if (galleryEligibleEnvironments.length > 0) {
+    const activeContextEnvironmentId =
+      activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
+    const galleryEnvironment =
+      galleryEligibleEnvironments.find((env) => env.environmentId === activeContextEnvironmentId) ??
+      galleryEligibleEnvironments[0]!;
+    const galleryEnvironmentId = galleryEnvironment.environmentId;
+    const galleryProjectId =
+      galleryEnvironmentId === activeThread?.environmentId
+        ? activeThread.projectId
+        : galleryEnvironmentId === activeDraftThread?.environmentId
+          ? activeDraftThread.projectId
+          : null;
+    const crossesActiveEnvironment =
+      activeContextEnvironmentId !== null && galleryEnvironmentId !== activeContextEnvironmentId;
+    actionItems.push({
+      kind: "action",
+      value: "action:open-media-gallery",
+      searchTerms: [
+        "media",
+        "uploads",
+        "gallery",
+        "attachments",
+        "images",
+        "assets",
+        "files",
+        "screenshots",
+      ],
+      title: gt("Browse media & uploads"),
+      ...(crossesActiveEnvironment ? { description: galleryEnvironment.label } : {}),
+      icon: <ImagesIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openMediaGallery({
+          environmentId: galleryEnvironmentId,
+          initialProjectId: galleryProjectId,
+        });
+      },
+    });
+  }
 
   if (newProjectEnvironmentOptions.length > 0) {
     actionItems.push({

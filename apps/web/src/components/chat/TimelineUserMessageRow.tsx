@@ -89,7 +89,13 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
-import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
+import {
+  isTimelineAttachmentJumpHighlighted,
+  TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+  TimelineRowCtx,
+  TimelineRowActivityCtx,
+  type TimelineRow,
+} from "./timelineRowContext";
 import {
   MESSAGE_HEADING_LEVEL,
   MessageAuthorHeading,
@@ -112,13 +118,22 @@ const BUBBLE_CHIP_CLASS_NAME =
 function UserFileCard({
   file,
   copyMarkdown,
+  timelineRowId,
+  slot,
 }: {
   readonly file: ChatFileAttachment;
   readonly copyMarkdown: string | undefined;
+  readonly timelineRowId: string;
+  readonly slot: number | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const m = useMessages();
+  const highlighted = isTimelineAttachmentJumpHighlighted(
+    ctx.jumpHighlight,
+    { rowId: timelineRowId, ...(slot !== undefined ? { slot } : {}) },
+    file.id,
+  );
   const pastedText = file.source?._tag === "pasted-text";
   const label = userMessageFileLabel(file, m);
   const extension =
@@ -149,7 +164,13 @@ function UserFileCard({
   return (
     <div
       data-markdown-copy={copyMarkdown}
-      className="flex w-64 max-w-full items-center gap-1 rounded-2xl bg-message py-2 ps-2 pe-1 text-message-foreground"
+      data-attachment-jump-id={file.id}
+      data-attachment-jump-slot={slot}
+      data-jump-highlighted={highlighted ? "true" : undefined}
+      className={cn(
+        "flex w-64 max-w-full items-center gap-1 rounded-2xl bg-message py-2 ps-2 pe-1 text-message-foreground",
+        highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+      )}
     >
       {file.downloadable === false ? (
         <>
@@ -200,10 +221,14 @@ function UserFileCard({
 
 function UserVideoAttachment({
   file,
+  timelineRowId,
+  slot,
   standalone = false,
   cornerClassName,
 }: {
   readonly file: ChatFileAttachment;
+  readonly timelineRowId: string;
+  readonly slot: number | undefined;
   readonly standalone?: boolean;
   readonly cornerClassName?: string | undefined;
 }) {
@@ -211,6 +236,11 @@ function UserVideoAttachment({
   // Row updates rebuild attachment objects, so the asset follows only the
   // fields it reads.
   const { downloadable, id, mimeType, name } = file;
+  const highlighted = isTimelineAttachmentJumpHighlighted(
+    ctx.jumpHighlight,
+    { rowId: timelineRowId, ...(slot !== undefined ? { slot } : {}) },
+    id,
+  );
   const environmentId = ctx.activeThreadEnvironmentId;
   const asset =
     downloadable === false
@@ -224,11 +254,15 @@ function UserVideoAttachment({
   if (asset === null && src === null) {
     return (
       <div
+        data-attachment-jump-id={id}
+        data-attachment-jump-slot={slot}
+        data-jump-highlighted={highlighted ? "true" : undefined}
         className={cn(
           "flex aspect-[4/3] w-full items-center justify-center bg-black px-2 py-3 text-center text-2xs text-white/70",
           standalone
             ? cn(MEDIA_EDGE_CLASS_NAME, "rounded-2xl", cornerClassName)
             : "rounded-lg border border-border/80",
+          highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
         )}
       >
         {file.name}
@@ -261,12 +295,19 @@ function UserVideoAttachment({
       actionsSource={asset ? { kind: "video", name: file.name, src, asset } : undefined}
     />
   );
-  return standalone ? (
-    <div className={cn(MEDIA_EDGE_CLASS_NAME, "overflow-hidden rounded-2xl", cornerClassName)}>
+  return (
+    <div
+      data-attachment-jump-id={id}
+      data-jump-highlighted={highlighted ? "true" : undefined}
+      className={cn(
+        standalone
+          ? cn(MEDIA_EDGE_CLASS_NAME, "overflow-hidden rounded-2xl", cornerClassName)
+          : "w-full rounded-lg",
+        highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+      )}
+    >
       {player}
     </div>
-  ) : (
-    player
   );
 }
 
@@ -537,6 +578,15 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   );
   const userImages = (messageWithPreviews.attachments ?? []).filter(isImageAttachment);
   const userFiles = (row.message.attachments ?? []).filter(isFileAttachment);
+  const attachmentSlotByItem = new Map<unknown, number>();
+  for (const [slotIndex, attachment] of (messageWithPreviews.attachments ?? []).entries()) {
+    attachmentSlotByItem.set(attachment, slotIndex);
+  }
+  for (const [slotIndex, attachment] of (row.message.attachments ?? []).entries()) {
+    if (!attachmentSlotByItem.has(attachment)) {
+      attachmentSlotByItem.set(attachment, slotIndex);
+    }
+  }
   const userVideos = userFiles.filter(isVideoAttachment);
   const userAudio = userFiles.filter(
     (file) => file.downloadable !== false && filePreviewKind(file) === "audio",
@@ -551,6 +601,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
+  const [jumpExpandedRequestId, setJumpExpandedRequestId] = useState<string | null>(null);
+  const jumpTargetsFoldedRow =
+    folded && ctx.jumpHighlight?.rowId === row.id ? ctx.jumpHighlight.requestId : null;
+  if (jumpTargetsFoldedRow !== null && jumpExpandedRequestId !== jumpTargetsFoldedRow) {
+    setJumpExpandedRequestId(jumpTargetsFoldedRow);
+    if (!expanded) setExpanded(true);
+  }
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShell = useQuietThreadShell(folded ? senderRef : null);
   const senderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
@@ -758,6 +815,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         : record?.kind === "file"
           ? (userFiles.find((file) => file.id === record.attachmentId) ?? null)
           : null;
+    const attachmentSlot = attachment ? attachmentSlotByItem.get(attachment) : undefined;
     return (
       <span data-thread-find-ignore>
         <UserMessageContextReferenceChip
@@ -765,6 +823,8 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           record={record}
           annotationImage={annotationImage}
           attachment={attachment}
+          timelineRowId={row.id}
+          {...(attachmentSlot !== undefined ? { slot: attachmentSlot } : {})}
           onExpandImage={(image) => {
             const preview = buildExpandedImagePreview(userImages, image.id, copySnapshot);
             if (preview) onImageExpand(preview);
@@ -804,96 +864,117 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                   : "w-80 max-w-full grid-cols-2 gap-2",
         )}
       >
-        {regularImages.map((image, index) => (
-          <div
-            key={image.id}
-            className={cn(
-              "bg-background/70",
-              image.source?.kind === "snap-shot" && image.previewUrl
-                ? cn(
-                    "col-span-2",
-                    standaloneMedia
+        {regularImages.map((image, index) => {
+          const slot = attachmentSlotByItem.get(image);
+          const highlighted = isTimelineAttachmentJumpHighlighted(
+            ctx.jumpHighlight,
+            { rowId: row.id, ...(slot !== undefined ? { slot } : {}) },
+            image.id,
+          );
+          return (
+            <div
+              key={`${image.id}:${slot ?? index}`}
+              data-attachment-jump-id={image.id}
+              data-attachment-jump-slot={slot}
+              data-jump-highlighted={highlighted ? "true" : undefined}
+              className={cn(
+                "bg-background/70",
+                image.source?.kind === "snap-shot" && image.previewUrl
+                  ? cn(
+                      "col-span-2",
+                      standaloneMedia
+                        ? cn(
+                            MEDIA_EDGE_CLASS_NAME,
+                            "min-h-16 justify-self-end overflow-hidden rounded-2xl",
+                            loneImage && mediaCornerClassName,
+                          )
+                        : SNAP_SHOT_ATTACHMENT_FRAME_CLASS,
+                    )
+                  : loneImage
+                    ? cn(MEDIA_EDGE_CLASS_NAME, "overflow-hidden rounded-2xl", mediaCornerClassName)
+                    : collage
                       ? cn(
-                          MEDIA_EDGE_CLASS_NAME,
-                          "min-h-16 justify-self-end overflow-hidden rounded-2xl",
-                          loneImage && mediaCornerClassName,
+                          "overflow-hidden bg-background",
+                          regularImages.length === 3 && index === 0 && "row-span-2",
+                          regularImages.length > 3 &&
+                            regularImages.length % 2 === 1 &&
+                            index === regularImages.length - 1 &&
+                            "col-span-2",
                         )
-                      : SNAP_SHOT_ATTACHMENT_FRAME_CLASS,
-                  )
-                : loneImage
-                  ? cn(MEDIA_EDGE_CLASS_NAME, "overflow-hidden rounded-2xl", mediaCornerClassName)
-                  : collage
-                    ? cn(
-                        "overflow-hidden bg-background",
-                        regularImages.length === 3 && index === 0 && "row-span-2",
-                        regularImages.length > 3 &&
-                          regularImages.length % 2 === 1 &&
-                          index === regularImages.length - 1 &&
-                          "col-span-2",
-                      )
-                    : standaloneMedia
-                      ? cn(MEDIA_EDGE_CLASS_NAME, "aspect-[4/3] overflow-hidden rounded-2xl")
-                      : "aspect-[4/3] overflow-hidden rounded-lg border border-border/80",
-            )}
-          >
-            {image.previewUrl ? (
-              <button
-                type="button"
-                className="block h-full w-full cursor-zoom-in"
-                aria-label={gt("Preview {label}", { label: image.name })}
-                onClick={() => {
-                  const preview = buildExpandedImagePreview(regularImages, image.id, copySnapshot);
-                  if (!preview) return;
-                  ctx.onImageExpand(preview);
-                }}
-              >
-                {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
-                <AttachmentImage
-                  name={image.name}
-                  mimeType={image.mimeType}
-                  src={image.previewUrl}
-                  alt={image.name}
-                  decoding="async"
-                  loading="lazy"
+                      : standaloneMedia
+                        ? cn(MEDIA_EDGE_CLASS_NAME, "aspect-[4/3] overflow-hidden rounded-2xl")
+                        : "aspect-[4/3] overflow-hidden rounded-lg border border-border/80",
+                highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+              )}
+            >
+              {image.previewUrl ? (
+                <button
+                  type="button"
+                  className="block h-full w-full cursor-zoom-in"
+                  aria-label={gt("Preview {label}", { label: image.name })}
+                  onClick={() => {
+                    const preview = buildExpandedImagePreview(
+                      regularImages,
+                      image.id,
+                      copySnapshot,
+                    );
+                    if (!preview) return;
+                    ctx.onImageExpand(preview);
+                  }}
+                >
+                  {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
+                  <AttachmentImage
+                    name={image.name}
+                    mimeType={image.mimeType}
+                    src={image.previewUrl}
+                    alt={image.name}
+                    decoding="async"
+                    loading="lazy"
+                    className={cn(
+                      "block transform-gpu",
+                      standaloneMedia && image.source?.kind === "snap-shot"
+                        ? "h-auto max-h-48 w-auto min-w-24 max-w-full object-contain"
+                        : loneImage
+                          ? "h-48 w-auto min-w-24 max-w-full object-contain"
+                          : "size-full object-cover",
+                    )}
+                  />
+                </button>
+              ) : (
+                <div
                   className={cn(
-                    "block transform-gpu",
-                    standaloneMedia && image.source?.kind === "snap-shot"
-                      ? "h-auto max-h-48 w-auto min-w-24 max-w-full object-contain"
-                      : loneImage
-                        ? "h-48 w-auto min-w-24 max-w-full object-contain"
-                        : "size-full object-cover",
+                    "flex min-h-[72px] items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground/70",
+                    loneImage && "h-48 w-64 max-w-full",
+                    collage && "h-full",
                   )}
+                >
+                  {image.name}
+                </div>
+              )}
+              {image.previewUrl && image.source?.kind === "snap-shot" ? (
+                <SnapShotAttachmentDetails
+                  source={image.source}
+                  onCopySnapshot={() => copySnapshot(image.id)}
                 />
-              </button>
-            ) : (
-              <div
-                className={cn(
-                  "flex min-h-[72px] items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground/70",
-                  loneImage && "h-48 w-64 max-w-full",
-                  collage && "h-full",
-                )}
-              >
-                {image.name}
-              </div>
-            )}
-            {image.previewUrl && image.source?.kind === "snap-shot" ? (
-              <SnapShotAttachmentDetails
-                source={image.source}
-                onCopySnapshot={() => copySnapshot(image.id)}
-              />
-            ) : null}
-          </div>
-        ))}
-        {userVideos.map((file) => (
-          <UserVideoAttachment
-            key={file.id}
-            file={file}
-            standalone={standaloneMedia}
-            cornerClassName={
-              regularImages.length + userVideos.length === 1 ? mediaCornerClassName : undefined
-            }
-          />
-        ))}
+              ) : null}
+            </div>
+          );
+        })}
+        {userVideos.map((file, index) => {
+          const slot = attachmentSlotByItem.get(file);
+          return (
+            <UserVideoAttachment
+              key={`${file.id}:${slot ?? index}`}
+              file={file}
+              timelineRowId={row.id}
+              slot={slot}
+              standalone={standaloneMedia}
+              cornerClassName={
+                regularImages.length + userVideos.length === 1 ? mediaCornerClassName : undefined
+              }
+            />
+          );
+        })}
       </div>
     ) : null;
 
@@ -1039,43 +1120,72 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             {!mediaAboveText && mediaBlock}
             {userAudio.length > 0 ? (
               <div className={cn("flex max-w-full flex-col gap-1", !audioOnly && "mb-2")}>
-                {userAudio.map((file) => (
-                  <InlineAudioPreview
-                    key={file.id}
-                    name={file.name}
-                    variant={audioOnly ? "bubble" : "chip"}
-                    environmentId={ctx.activeThreadEnvironmentId}
-                    resource={{
-                      _tag: "attachment",
-                      attachmentId: file.id,
-                      fileName: file.name,
-                      mimeType: file.mimeType,
-                      disposition: "inline",
-                    }}
-                    onOpen={() => ctx.onFileOpen(file)}
-                  />
-                ))}
+                {userAudio.map((file, index) => {
+                  const slot = attachmentSlotByItem.get(file);
+                  const highlighted = isTimelineAttachmentJumpHighlighted(
+                    ctx.jumpHighlight,
+                    { rowId: row.id, ...(slot !== undefined ? { slot } : {}) },
+                    file.id,
+                  );
+                  return (
+                    <div
+                      key={`${file.id}:${slot ?? index}`}
+                      data-attachment-jump-id={file.id}
+                      data-attachment-jump-slot={slot}
+                      data-jump-highlighted={highlighted ? "true" : undefined}
+                      className={cn(
+                        "max-w-full rounded-xl",
+                        highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+                      )}
+                    >
+                      <InlineAudioPreview
+                        name={file.name}
+                        variant={audioOnly ? "bubble" : "chip"}
+                        environmentId={ctx.activeThreadEnvironmentId}
+                        resource={{
+                          _tag: "attachment",
+                          attachmentId: file.id,
+                          fileName: file.name,
+                          mimeType: file.mimeType,
+                          disposition: "inline",
+                        }}
+                        onOpen={() => ctx.onFileOpen(file)}
+                      />
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
             {fileCardsOnly ? (
               <div className="flex flex-col items-end gap-1" onCopyCapture={onBodyCopyCapture}>
-                {otherUserFiles.map((file) => (
-                  <UserFileCard
-                    key={file.id}
-                    file={file}
-                    copyMarkdown={
-                      attachmentReferences.find((reference) => reference.attachmentId === file.id)
-                        ?.source
-                    }
-                  />
-                ))}
+                {otherUserFiles.map((file, index) => {
+                  const slot = attachmentSlotByItem.get(file);
+                  return (
+                    <UserFileCard
+                      key={`${file.id}:${slot ?? index}`}
+                      file={file}
+                      timelineRowId={row.id}
+                      slot={slot}
+                      copyMarkdown={
+                        attachmentReferences.find((reference) => reference.attachmentId === file.id)
+                          ?.source
+                      }
+                    />
+                  );
+                })}
               </div>
             ) : null}
             {!fileCardsOnly && (unchippedFiles.length > 0 || unknownAttachments.length > 0) ? (
               <div className="mb-2 flex flex-col gap-1">
-                {unchippedFiles.map((file) => {
+                {unchippedFiles.map((file, index) => {
+                  const slot = attachmentSlotByItem.get(file);
                   const pastedText = file.source?._tag === "pasted-text";
                   const label = userMessageFileLabel(file, m);
+                  const highlighted = isTimelineAttachmentJumpHighlighted(
+                    ctx.jumpHighlight,
+                    { rowId: row.id, ...(slot !== undefined ? { slot } : {}) },
+                    file.id,
+                  );
                   const fileIdentity = (
                     <>
                       <PierreEntryIcon
@@ -1099,7 +1209,16 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                   );
                   if (file.downloadable !== false) {
                     return (
-                      <div key={file.id} className="flex min-w-0 items-center gap-1">
+                      <div
+                        key={`${file.id}:${slot ?? index}`}
+                        data-attachment-jump-id={file.id}
+                        data-attachment-jump-slot={slot}
+                        data-jump-highlighted={highlighted ? "true" : undefined}
+                        className={cn(
+                          "flex min-w-0 items-center gap-1 rounded-md",
+                          highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+                        )}
+                      >
                         <button
                           type="button"
                           aria-label={gt("Preview {label}", { label })}
@@ -1133,21 +1252,47 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                   }
 
                   return (
-                    <div key={file.id} className="flex min-w-0 items-center gap-2 py-1 text-sm">
+                    <div
+                      key={`${file.id}:${slot ?? index}`}
+                      data-attachment-jump-id={file.id}
+                      data-attachment-jump-slot={slot}
+                      data-jump-highlighted={highlighted ? "true" : undefined}
+                      className={cn(
+                        "flex min-w-0 items-center gap-2 rounded-md py-1 text-sm",
+                        highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+                      )}
+                    >
                       {fileIdentity}
                     </div>
                   );
                 })}
-                {unknownAttachments.map((attachment) => (
-                  <div key={attachment.id} className="flex min-w-0 items-center gap-2 py-1 text-sm">
-                    <PierreEntryIcon
-                      pathValue={attachment.name}
-                      kind="file"
-                      theme={ctx.resolvedTheme}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
-                  </div>
-                ))}
+                {unknownAttachments.map((attachment, index) => {
+                  const slot = attachmentSlotByItem.get(attachment);
+                  const highlighted = isTimelineAttachmentJumpHighlighted(
+                    ctx.jumpHighlight,
+                    { rowId: row.id, ...(slot !== undefined ? { slot } : {}) },
+                    attachment.id,
+                  );
+                  return (
+                    <div
+                      key={`${attachment.id}:${slot ?? index}`}
+                      data-attachment-jump-id={attachment.id}
+                      data-attachment-jump-slot={slot}
+                      data-jump-highlighted={highlighted ? "true" : undefined}
+                      className={cn(
+                        "flex min-w-0 items-center gap-2 rounded-md py-1 text-sm",
+                        highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+                      )}
+                    >
+                      <PierreEntryIcon
+                        pathValue={attachment.name}
+                        kind="file"
+                        theme={ctx.resolvedTheme}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
             {fileCardsOnly || audioOnly ? null : (

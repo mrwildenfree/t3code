@@ -1,15 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import { visibilityParentKey } from "@t3tools/client-runtime/state/threads";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { threadFamilyRead, visibilityParentKey } from "@t3tools/client-runtime/state/threads";
+import type { OrchestrationV2ThreadFamily, ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { T } from "gt-react";
 import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import {
+  clearThreadMessageJumpForRoute,
+  useThreadMessageJumpStore,
+} from "./chat/threadMessageJumpStore";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
@@ -22,6 +27,7 @@ import {
 } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { serverEnvironment } from "../state/server";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../state/threads";
 import {
@@ -49,6 +55,12 @@ export function useOpenThreadFamily(threadRef: ScopedThreadRef | null, missing: 
   }, [mountedKey]);
 }
 
+const NO_HIDDEN_TAGS_ATOM = Atom.make<ReadonlyArray<string> | null>(null);
+const SETTLED_EMPTY_FAMILY_ATOM = Atom.make<
+  AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>
+>(AsyncResult.success({ snapshotSequence: 0, threads: [] }));
+const TRUE_ATOM = Atom.make(true);
+
 /**
  * Unkeyed so navigating between server threads reuses one ChatView. Rendered by the `_chat`
  * layout, since an element only survives a route swap when the same parent renders it. Draft
@@ -71,6 +83,23 @@ export function ThreadRouteView({
     draftId === null ? null : store.getPromotedDraftRedirect(draftId),
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
+  const serverThreadKey = serverThreadRef ? scopedThreadKey(serverThreadRef) : null;
+  const archivedViewingThreadKey = useThreadMessageJumpStore(
+    (store) => store.archivedViewingThreadKey,
+  );
+  const jumpRequest = useThreadMessageJumpStore((store) => store.request);
+  const allowArchived =
+    serverThreadKey !== null &&
+    (archivedViewingThreadKey === serverThreadKey ||
+      (jumpRequest?.archivedThread === true &&
+        scopedThreadKey({
+          environmentId: jumpRequest.environmentId,
+          threadId: jumpRequest.threadId,
+        }) === serverThreadKey));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears archived viewing latch and jump state once navigation leaves that server thread
+  useEffect(() => {
+    clearThreadMessageJumpForRoute(serverThreadKey);
+  }, [serverThreadKey]);
   const serverThreadShell = useQuietThreadShell(serverThreadRef);
   const shellStatus = useEnvironmentShellStatus(serverThreadRef?.environmentId ?? null);
   const environmentThreadRefs = useEnvironmentThreadRefs(serverThreadRef?.environmentId ?? null);
@@ -117,6 +146,11 @@ export function ThreadRouteView({
   );
   useOpenThreadFamily(serverThreadRef, bootstrapComplete && unlistedThreadRef !== null);
   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const hiddenTagsForEnv = useAtomValue(
+    serverThreadRef
+      ? serverEnvironment.hiddenThreadTagsAtom(serverThreadRef.environmentId)
+      : NO_HIDDEN_TAGS_ATOM,
+  );
   const unlistedThread = Option.getOrNull(Option.map(unlistedThreadDetail.data, (p) => p.thread));
   const unlistedParentKey =
     unlistedThreadRef === null || unlistedThread === null
@@ -126,8 +160,34 @@ export function ThreadRouteView({
     unlistedParentKey === null ? null : parseThreadKey(unlistedParentKey),
   );
   const hidingAnywhere = useAnyEnvironmentHiding();
+  const waitForOffShellFamily = hidingAnywhere && bootstrapComplete && unlistedThreadRef !== null;
+  const unlistedFamilyResult = useAtomValue(
+    waitForOffShellFamily
+      ? threadFamilies.familyAtom(unlistedThreadRef.environmentId, unlistedThreadRef.threadId)
+      : SETTLED_EMPTY_FAMILY_ATOM,
+  );
+  const unlistedFamilyMounted = useAtomValue(
+    waitForOffShellFamily
+      ? threadFamilies.isMountedAtom(unlistedThreadRef.environmentId, unlistedThreadRef.threadId)
+      : TRUE_ATOM,
+  );
+  const unlistedFamilyPending =
+    waitForOffShellFamily &&
+    (!unlistedFamilyMounted || threadFamilyRead(unlistedFamilyResult) === "pending");
   const draftRedirectShell = useQuietThreadShell(draftRedirect ?? null);
   const hiddenByTagFilter = serverThreadRef !== null && hiddenKeys.has(threadKey(serverThreadRef));
+  const hasHiddenTag = (tags: ReadonlyArray<string> | undefined) =>
+    hiddenTagsForEnv !== null &&
+    Array.isArray(tags) &&
+    tags.some((tag) => hiddenTagsForEnv.includes(tag.trim()) || hiddenTagsForEnv.includes(tag));
+  const unlistedHiddenByTag = unlistedThread !== null && hasHiddenTag(unlistedThread.tags);
+  const archivedAccessPermitted =
+    allowArchived &&
+    unlistedThread !== null &&
+    unlistedThread.archivedAt != null &&
+    !unlistedHiddenByTag &&
+    (unlistedParentKey === null ||
+      (unlistedParentShell !== null && !hiddenKeys.has(unlistedParentKey)));
   // Cached detail can predate a tag or an archive, so while hiding an off-shell thread opens only
   // as the child of a loaded, visible parent (lineage never changes); anything else stays closed.
   const offShellBlocked =
@@ -144,6 +204,7 @@ export function ThreadRouteView({
     serverThreadDeleted: serverThreadShell?.deletedAt != null,
     unlistedThreadDetail,
     draftThreadExists: draftThread !== null,
+    allowArchived,
     environmentUnreachable,
   });
   const environmentHasAnyThreads = environmentThreadRefs.length > 0 || environmentHasDraftThreads;
@@ -218,11 +279,14 @@ export function ThreadRouteView({
     }
   } else if (renderState === "unreachable") {
     view = <UnreachableEnvironmentState />;
-  } else if (hiddenByTagFilter) {
+  } else if (hiddenByTagFilter || unlistedHiddenByTag) {
     redirect = <Navigate to="/" replace />;
-  } else if (offShellBlocked) {
-    // Before the shell bootstraps, a listed visible thread can still look off-shell.
-    if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;
+  } else if (offShellBlocked && !archivedAccessPermitted) {
+    // Before the shell bootstraps or while an older settled thread's family is still hydrating
+    // into the shell rows, a visible active thread can look off-shell.
+    if (bootstrapComplete && unlistedThread !== null && !unlistedFamilyPending) {
+      redirect = <Navigate to="/" replace />;
+    }
   } else if (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null)) {
     view = (
       <ChatView

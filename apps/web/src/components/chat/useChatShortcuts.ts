@@ -44,10 +44,12 @@ interface ChatShortcutsInput {
     readonly modelPickerOpen: boolean;
   };
   readonly threadFindActive: boolean;
+  readonly messageJumpActive?: boolean;
   /** Takes type-to-focus keys and the composer and branch toolbar chords. */
   readonly composerRef: ComposerHandleRef;
   readonly branchToolbarRef: { readonly current: BranchToolbarHandle | null };
   readonly closeThreadFind: () => void;
+  readonly dismissMessageJump?: () => void;
   readonly commands: ChatShortcutCommands;
   /** Handles commands not in `commands`, such as project scripts. */
   readonly fallback: (command: KeybindingCommand) => ChatShortcutHandler | undefined;
@@ -70,7 +72,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       event.stopPropagation();
       return;
     }
-    if (input.threadFindActive && event.key === "Escape") return;
+    if ((input.threadFindActive || input.messageJumpActive) && event.key === "Escape") return;
     if (isTerminalCloseConfirmPending() && preventTerminalCloseShortcut(event, keybindings)) {
       event.stopPropagation();
       return;
@@ -113,10 +115,19 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     event.stopPropagation();
   });
   const dismissFind = useEffectEvent((event: KeyboardEvent) => {
+    // ProseMirror's baseKeymap calls preventDefault() on plain Escape inside the editor without
+    // stopping propagation; real composer Escape consumers (menu, suggestion, held send) call
+    // stopPropagation() so they never reach this window bubble listener.
+    const composerEditorPlainEscape =
+      event.defaultPrevented &&
+      !input.threadFindActive &&
+      Boolean(input.messageJumpActive) &&
+      event.target instanceof Element &&
+      event.target.closest('[data-testid="composer-editor"]') !== null;
     if (
       event.key !== "Escape" ||
-      !input.threadFindActive ||
-      event.defaultPrevented ||
+      (!input.threadFindActive && !input.messageJumpActive) ||
+      (event.defaultPrevented && !composerEditorPlainEscape) ||
       event.isComposing ||
       event.keyCode === 229 ||
       isCommandPaletteOpen() ||
@@ -128,7 +139,11 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     // The narrow right panel sheet closes on Escape and ignores defaultPrevented.
     event.preventDefault();
     event.stopPropagation();
-    input.closeThreadFind();
+    if (input.threadFindActive) {
+      input.closeThreadFind();
+      return;
+    }
+    input.dismissMessageJump?.();
   });
   const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || isCommandPaletteOpen()) return;

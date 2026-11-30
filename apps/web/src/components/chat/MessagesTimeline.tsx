@@ -79,6 +79,17 @@ import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
+import {
+  clearThreadMessageJump,
+  dismissThreadMessageJump,
+  useThreadMessageJumpStore,
+} from "./threadMessageJumpStore";
+import {
+  resolveJumpTargetPhase,
+  timelineEntryMatchesMomentTarget,
+  useThreadMessageJumpHistory,
+} from "./threadMessageJumpProcedure";
+import { useThreadMessageJump } from "./useThreadMessageJump";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
@@ -108,6 +119,7 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
 import {
+  TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
   type TimelineRowSharedState,
   type TimelineRowActivityState,
   TimelineRowCtx,
@@ -501,6 +513,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setExpandedAttemptIds(paintedExpandedAttemptIds);
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
+  const storedJumpRequest = useThreadMessageJumpStore((store) => store.request);
+  const jumpHighlightedThreadKey = useThreadMessageJumpStore((store) => store.highlightedThreadKey);
+  const jumpRequest =
+    storedJumpRequest !== null &&
+    citationThreadRef !== null &&
+    storedJumpRequest.environmentId === citationThreadRef.environmentId &&
+    storedJumpRequest.threadId === citationThreadRef.threadId
+      ? storedJumpRequest
+      : null;
+  const jumpHistory = useThreadMessageJumpHistory(jumpRequest);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const normalizedFindQuery = findQuery.trim();
@@ -593,8 +615,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
     (settings) => settings.screenReaderAnnouncements,
   );
   const toolCallVisibility =
-    findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
-  const revealedMessageId = citationRequest?.citation.messageId ?? null;
+    jumpRequest?.target.kind === "question-answer"
+      ? "showAll"
+      : findActive && preferredToolCallVisibility === "zen"
+        ? "hideAll"
+        : preferredToolCallVisibility;
+  const revealedMessageId =
+    citationRequest?.citation.messageId ??
+    (jumpRequest?.target.kind === "message"
+      ? jumpRequest.target.messageId
+      : jumpRequest?.target.kind === "sent-message"
+        ? (jumpRequest.target.turnItemId as unknown as MessageId)
+        : null);
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId({
@@ -661,6 +693,38 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (citedAttempt?.status === "superseded") {
       setExpandedAttemptIds((previous) =>
         previous.has(citedAttempt.id) ? previous : new Set(previous).add(citedAttempt.id),
+      );
+    }
+  }
+  const [jumpExpandedFor, setJumpExpandedFor] = useState<string | null>(null);
+  if (!jumpRequest && jumpExpandedFor !== null) setJumpExpandedFor(null);
+  const jumpEntry =
+    jumpRequest && jumpExpandedFor !== jumpRequest.requestId && jumpHistory._tag !== "failed"
+      ? timelineEntries.find((entry) => timelineEntryMatchesMomentTarget(entry, jumpRequest.target))
+      : undefined;
+  if (jumpRequest && jumpEntry) {
+    const jumpRunId = (
+      findFoldRunIds ??
+      timelineTurnFoldRunIdsByEntryId({
+        timelineEntries,
+        latestRun,
+        runningRunId,
+        isWorking,
+        runlessWorkActive,
+        toolCallVisibility,
+        revealedMessageId,
+      })
+    ).get(jumpEntry.id);
+    setJumpExpandedFor(jumpRequest.requestId);
+    if (jumpRunId) {
+      setExpandedRunIds((previous) =>
+        previous.has(jumpRunId) ? previous : new Set(previous).add(jumpRunId),
+      );
+    }
+    const jumpAttempt = jumpEntry.attempt;
+    if (jumpAttempt?.status === "superseded") {
+      setExpandedAttemptIds((previous) =>
+        previous.has(jumpAttempt.id) ? previous : new Set(previous).add(jumpAttempt.id),
       );
     }
   }
@@ -768,12 +832,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
       listOpenedOn,
       rememberedPosition,
       citationPending: citationRequest !== null,
+      jumpPending: jumpRequest !== null,
       releaseForFind: findOpenAtOpening,
       onPositioned: setPositionedThreadKey,
     });
   }, [
     citationRequest,
     findOpenAtOpening,
+    jumpRequest,
     listIdentityKey,
     listOpenedOn,
     listRef,
@@ -803,9 +869,38 @@ const ConversationTimeline = memo(function ConversationTimeline({
     viewport: timelineViewportElement,
     onManualNavigation: navigateTimeline,
   });
+  const jumpPhase = jumpRequest
+    ? resolveJumpTargetPhase({
+        history: jumpHistory,
+        target: jumpRequest.target,
+        entries: timelineEntries,
+        rows,
+      })
+    : null;
+  const jumpRowIndex =
+    jumpPhase?._tag === "ready" ? rows.findIndex((row) => row.id === jumpPhase.rowId) : -1;
+  const {
+    positioning: jumpPositioning,
+    onListLoad: onJumpListLoad,
+    alwaysRender: jumpAlwaysRender,
+    highlight: jumpHighlight,
+  } = useThreadMessageJump({
+    threadKey: listIdentityKey,
+    request: jumpRequest,
+    highlightedThreadKey: jumpHighlightedThreadKey,
+    phase: jumpPhase,
+    viewport: timelineViewportElement,
+    listRef,
+    rowIndex: jumpRowIndex,
+    contentInsetEndAdjustment,
+    onManualNavigation: navigateTimeline,
+    onSettled: clearThreadMessageJump,
+    onDismiss: dismissThreadMessageJump,
+  });
   const [findListReady, setFindListReady] = useState(false);
   const handleListLoad = () => {
     onCitationListLoad();
+    onJumpListLoad();
     setFindListReady(true);
   };
   const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
@@ -827,6 +922,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     ...(firstMessageRow ? [firstMessageRow.id] : []),
     ...(lastMessageRow && lastMessageRow !== firstMessageRow ? [lastMessageRow.id] : []),
     ...(citationAlwaysRender?.keys ?? []),
+    ...(jumpAlwaysRender?.keys ?? []),
     ...(fullscreenAppRowId === null ? [] : [fullscreenAppRowId]),
     ...new Set(
       [...playingAudioRows].filter(([audio]) => audio.isConnected).map(([, rowId]) => rowId),
@@ -996,7 +1092,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const handleScroll = () => {
     if (restoringThreadPosition || listRef.current?.getState?.().data !== rows) return;
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
-    if (isAtEnd !== undefined && !citationPositioning) {
+    if (isAtEnd !== undefined && !citationPositioning && !jumpPositioning) {
       onIsAtEndChange(isAtEnd);
     }
     scheduleMinimapRefresh();
@@ -1070,6 +1166,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     canOperateThread,
     onRespondToApproval,
     citationRequest: readyCitationRequest,
+    jumpHighlight,
     onReplyToResponse,
     listRef,
     timestampFormat,
@@ -1205,6 +1302,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       !anchoredEndSpace &&
       !findActive &&
       !citationPositioning &&
+      !jumpPositioning &&
       !restoringThreadPosition,
   );
   // Stable so the list attaches once per mount, not on every render.
@@ -1414,16 +1512,20 @@ const ConversationTimeline = memo(function ConversationTimeline({
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
-                !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
+                !findActive &&
+                citationRequest === null &&
+                jumpRequest === null &&
+                rememberedPosition?.atEnd !== false
               }
               // Legend needs a data refresh to mount new pins without a scroll event.
-              dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
+              dataVersion={`${readyCitationRequest?.key ?? jumpHighlight?.requestId ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
               {...(alwaysRender ? { alwaysRender } : {})}
               onLoad={handleListLoad}
               {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
               contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
               maintainScrollAtEnd={
                 citationPositioning ||
+                jumpPositioning ||
                 (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
                 anchoredEndSpace ||
                 !liveFollowEnabled ||
@@ -1436,7 +1538,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               // A restore owns the scroll position until it lands. Anchoring would
               // move it for the previous thread's header as the list swaps threads.
               maintainVisibleContentPosition={
-                findActive || citationPositioning || restoringThreadPosition
+                findActive || citationPositioning || jumpPositioning || restoringThreadPosition
                   ? false
                   : maintainVisibleContentPosition
               }
@@ -1577,6 +1679,13 @@ function getItemType(item: MessagesTimelineRow) {
 }
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+  const ctx = use(TimelineRowCtx);
+  const rowJumpHighlighted =
+    ctx.jumpHighlight?.rowId === row.id &&
+    (ctx.jumpHighlight.attachmentId === null ||
+      ctx.jumpHighlight.rowFallback ||
+      row.kind === "sent-message" ||
+      (row.kind === "message" && row.message.role !== "user"));
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
   const isWorkLogRow =
@@ -1613,8 +1722,10 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
           row.kind === "assistant-meta"
           ? "group/assistant"
           : null,
+        rowJumpHighlighted && cn("rounded-2xl", TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME),
       )}
       data-timeline-row-id={row.id}
+      data-jump-highlighted={rowJumpHighlighted ? "true" : undefined}
       data-timeline-row-kind={row.kind}
       data-message-id={
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined

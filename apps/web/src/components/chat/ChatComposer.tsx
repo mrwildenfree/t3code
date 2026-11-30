@@ -410,6 +410,7 @@ export interface ChatComposerProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
+  readOnly?: boolean;
   attachmentUploadsCapabilityKnown: boolean;
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
@@ -567,6 +568,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerDraftTarget,
     environmentId,
     canOperateThread,
+    readOnly = false,
     attachmentUploadsCapabilityKnown,
     supportsAttachmentUploads,
     supportsQuestionAttachments,
@@ -2105,6 +2107,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
   const submissionBlocked = isComposerSubmissionBlocked({
     submissionTarget,
+    readOnly: readOnly || !canOperateThread,
     noProviderAvailable,
     sendDisabledReason,
     attachmentBlockReason,
@@ -2116,8 +2119,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   // The pending Submit button follows the answer's own blockers, matching submitComposer.
   const primaryActionSendDisabledReason =
-    (activePendingProgress ? attachmentBlockReason : sendDisabledReason) ??
-    (speechInput.preparing ? gt("Preparing voice input") : null);
+    readOnly || !canOperateThread
+      ? (sendDisabledReason ?? gt("This thread is read-only."))
+      : ((activePendingProgress ? attachmentBlockReason : sendDisabledReason) ??
+        (speechInput.preparing ? gt("Preparing voice input") : null));
   const primaryActionEnvironmentUnavailable =
     environmentUnavailable !== null ||
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
@@ -2936,6 +2941,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ? bannerItems.filter(
         (item) =>
           item.id === HELD_COMPOSER_SEND_BANNER_ID ||
+          item.id === "archived-thread" ||
           (item.group === "environment" &&
             (item.variant === "error" || item.variant === "warning")),
       )
@@ -3852,6 +3858,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           !event.nativeEvent.isComposing
         ) {
           event.preventDefault();
+          event.stopPropagation();
           cancelHeldSend();
         }
       }}

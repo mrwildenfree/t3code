@@ -1,6 +1,8 @@
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
+import { ArchiveIcon } from "lucide-react";
+import { Button } from "./ui/button";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -73,6 +75,7 @@ import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
@@ -370,6 +373,8 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { DraftAttachmentGallery } from "./chat/DraftAttachmentGallery";
+import { dismissThreadMessageJump, useThreadMessageJumpStore } from "./chat/threadMessageJumpStore";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { resolveThreadSyncPhase } from "../threadSync";
@@ -496,6 +501,7 @@ export default function ChatView(props: ChatViewProps) {
   const embedded = parentPanel !== undefined;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canReadOrchestration = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
@@ -519,6 +525,10 @@ export default function ChatView(props: ChatViewProps) {
   const setThreadInteractionMode = useOrchestrationCommand(threadEnvironment.setInteractionMode, {
     reportFailure: false,
   });
+  const unarchiveThread = useOrchestrationCommand(threadEnvironment.unarchive, {
+    reportFailure: false,
+  });
+  const [unarchivingThread, setUnarchivingThread] = useState(false);
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -885,6 +895,8 @@ export default function ChatView(props: ChatViewProps) {
       )
     : undefined;
   const isServerThread = serverThread !== null;
+  const isArchivedThread = isServerThread && serverThread.archivedAt != null;
+  const canMutateThread = canOperateThread && !isArchivedThread;
   const activeThread = isServerThread ? serverThread : localDraftThread;
   const serverLatestRun =
     serverProjection === null ? null : deriveLatestThreadRun(serverProjection);
@@ -1394,6 +1406,8 @@ export default function ChatView(props: ChatViewProps) {
   const attachmentUploadsCapabilityKnown = attachmentEnvironmentConfig !== null;
   const supportsQuestionAttachments = attachmentEnvironmentConfig !== null;
   const supportsAttachmentUploads = attachmentEnvironmentConfig !== null;
+  const supportsAttachmentLibrary =
+    attachmentEnvironmentConfig?.environment.capabilities.attachmentLibrary === true;
   const advertisedFileAttachmentBytes =
     attachmentEnvironmentConfig?.environment.capabilities.fileAttachments?.maxUploadBytes ?? null;
   const maxFileAttachmentBytes =
@@ -1473,7 +1487,7 @@ export default function ChatView(props: ChatViewProps) {
     providerStatuses.find((status) => status.instanceId === activeRuntime?.providerInstanceId) ??
     activeProviderStatus;
   const supportsConversationRollback =
-    canOperateThread &&
+    canMutateThread &&
     conversationProviderStatus !== null &&
     conversationProviderStatus.supportsConversationRollback !== false;
   const phase = derivePhase(activeRuntime);
@@ -1506,6 +1520,7 @@ export default function ChatView(props: ChatViewProps) {
     onPreviousActivePendingUserInputQuestion: onPreviousActivePendingUserInputQuestionStable,
   } = usePendingThreadRequests({
     environmentId,
+    canOperateThread: canMutateThread,
     activeThreadId,
     serverProjection,
     supportsQuestionAttachments,
@@ -1775,6 +1790,22 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationsActive,
     panelAnimationDurationMs,
   );
+  const isCompactDraftViewport = useMediaQuery("(max-height: 34rem)");
+  const showDraftAttachmentGallery =
+    !embedded &&
+    isDraftHeroState &&
+    !isCompactDraftViewport &&
+    canReadOrchestration &&
+    supportsAttachmentLibrary &&
+    settings.showRecentUploadsOnNewThreads;
+  const [draftGalleryUploadsKnown, setDraftGalleryUploadsKnown] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly hasAny: boolean;
+  } | null>(null);
+  const draftGalleryHasUploads =
+    showDraftAttachmentGallery &&
+    draftGalleryUploadsKnown?.environmentId === environmentId &&
+    draftGalleryUploadsKnown.hasAny;
   const turnDiffSummaries = useThreadCheckpointSummaries(routeThreadDetailRef);
   const availableRevertTurnCounts = deriveAvailableRevertTurnCounts(serverProjection);
   // A paged history window cannot identify the first loaded run as the thread start.
@@ -2009,10 +2040,11 @@ export default function ChatView(props: ChatViewProps) {
   const { focusComposer: focusComposerStable, scheduleComposerFocus: scheduleComposerFocusStable } =
     useComposerFocus(composerRef);
   const canInterruptRunningThread =
-    canOperateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
+    canMutateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
   const onInterrupt = async () => {
     if (
       !activeThread ||
+      isArchivedThread ||
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
     )
       return;
@@ -2052,7 +2084,7 @@ export default function ChatView(props: ChatViewProps) {
   };
   const insertArtifactTemplateStable = useStableCallback(insertArtifactTemplate);
   const sendAppMessage = async (text: string) => {
-    if (!isServerThread || activeThreadId === null) {
+    if (!isServerThread || activeThreadId === null || isArchivedThread) {
       throw new Error(gt("Messages from apps need a started thread."));
     }
     const result = await startThreadTurn({
@@ -2629,7 +2661,7 @@ export default function ChatView(props: ChatViewProps) {
     environmentId,
     routeThreadKey,
     currentRouteThreadKeyRef,
-    canOperateThread,
+    canOperateThread: canMutateThread,
     clientSettingsHydrated,
     activeThread,
     activeThreadId,
@@ -2683,7 +2715,7 @@ export default function ChatView(props: ChatViewProps) {
     providerStatuses,
   );
   const compactThreadUnavailable =
-    !canOperateThread ||
+    !canMutateThread ||
     !activeThread ||
     !activeThreadHasCompactableConversation ||
     !activeProject ||
@@ -2862,6 +2894,48 @@ export default function ChatView(props: ChatViewProps) {
     const extensionStatusItems = extensionStatusBanner === null ? [] : [extensionStatusBanner];
     const usageLimitsItems = usageLimitsBanner === null ? [] : [usageLimitsBanner];
     const projectCloneItems = projectCloneBannerItem === null ? [] : [projectCloneBannerItem];
+    const archivedThreadItems: ComposerBannerStackItem[] = isArchivedThread
+      ? [
+          {
+            id: "archived-thread",
+            variant: "info",
+            group: "attention",
+            icon: <ArchiveIcon />,
+            title: messages(
+              msg("This thread is archived. Unarchive to continue the conversation."),
+            ),
+            ...(canOperateThread && activeThreadRef
+              ? {
+                  actions: (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={unarchivingThread}
+                      onClick={() => {
+                        setUnarchivingThread(true);
+                        void unarchiveThread({
+                          environmentId: activeThreadRef.environmentId,
+                          input: { threadId: activeThreadRef.threadId },
+                        }).then((result) => {
+                          setUnarchivingThread(false);
+                          if (result._tag === "Failure") {
+                            toastManager.add({
+                              type: "error",
+                              title: gt("Failed to unarchive thread"),
+                              description: thrownErrorMessage(result.cause),
+                            });
+                          }
+                        });
+                      }}
+                    >
+                      <T>Unarchive</T>
+                    </Button>
+                  ),
+                }
+              : {}),
+          },
+        ]
+      : [];
     // An approval's feedback goes to that approval; the armed session waits for the next message.
     const freshSessionItems =
       freshSessionPending && activePendingApproval === null
@@ -2877,6 +2951,7 @@ export default function ChatView(props: ChatViewProps) {
       : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
+        ...archivedThreadItems,
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
@@ -2890,6 +2965,7 @@ export default function ChatView(props: ChatViewProps) {
       ];
     }
     return [
+      ...archivedThreadItems,
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
@@ -2972,6 +3048,16 @@ export default function ChatView(props: ChatViewProps) {
     if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);
   });
 
+  const jumpHighlightedThreadKey = useThreadMessageJumpStore((store) => store.highlightedThreadKey);
+  const jumpPendingRequest = useThreadMessageJumpStore((store) => store.request);
+  const messageJumpActive =
+    (jumpHighlightedThreadKey !== null && jumpHighlightedThreadKey === activeThreadKey) ||
+    (jumpPendingRequest !== null &&
+      scopedThreadKey({
+        environmentId: jumpPendingRequest.environmentId,
+        threadId: jumpPendingRequest.threadId,
+      }) === activeThreadKey);
+
   useChatShortcuts({
     enabled: activeThreadId !== null && !backgroundThread,
     embedded,
@@ -2980,11 +3066,15 @@ export default function ChatView(props: ChatViewProps) {
     scriptKeybindings,
     getShortcutContext,
     threadFindActive: isThreadFindActive,
+    messageJumpActive,
     composerRef,
     branchToolbarRef,
     closeThreadFind: () => {
       closeThreadFind();
       focusComposerStable();
+    },
+    dismissMessageJump: () => {
+      dismissThreadMessageJump();
     },
     commands: {
       ...terminalShortcuts,
@@ -3054,7 +3144,7 @@ export default function ChatView(props: ChatViewProps) {
   // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
   const sideChatsOffered =
     !embedded &&
-    canOperateThread &&
+    canMutateThread &&
     activeThread?.lineage.sideChat !== true &&
     !isSubagentThread &&
     serverConfig?.environment.capabilities.sideChats === true;
@@ -3704,7 +3794,7 @@ export default function ChatView(props: ChatViewProps) {
                   heldApprovalRequestIds={heldApprovalRequestIds}
                   respondingRequestIds={respondingRequestIds}
                   onRespondToApproval={onRespondToApprovalStable}
-                  canOperateThread={canOperateThread}
+                  canOperateThread={canMutateThread}
                   threadDetailRef={routeThreadDetailRef}
                   entriesInput={timelineEntriesInput}
                   draftEntries={isServerThread ? null : draftTimelineEntries}
@@ -3830,11 +3920,14 @@ export default function ChatView(props: ChatViewProps) {
               }}
               inert={isRevertingCheckpoint}
               data-chat-composer-overlay="true"
-              className={
+              className={cn(
+                "scrollbar-gutter-both",
                 isDraftHeroState
-                  ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
-                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
-              }
+                  ? draftGalleryHasUploads
+                    ? "pointer-events-auto absolute inset-0 z-20 flex flex-col overflow-y-auto overscroll-y-contain before:shrink-0 before:basis-[max(0px,calc(50%-5rem))] *:shrink-0"
+                    : "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
+                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2",
+              )}
             >
               <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">
                 <div
@@ -3902,7 +3995,8 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
-                                canOperateThread={canOperateThread}
+                                canOperateThread={canMutateThread}
+                                readOnly={isArchivedThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={
@@ -3945,18 +4039,23 @@ export default function ChatView(props: ChatViewProps) {
                                 sendDisabledReason={
                                   !canOperateThread
                                     ? gt("This connection cannot change threads.")
-                                    : (threadHandoffSendBlockReason(activeThreadShell, messages) ??
-                                      (isEnvironmentChanging
-                                        ? gt("Preparing machine")
-                                        : isRevertingCheckpoint
-                                          ? gt("Rewinding conversation")
-                                          : feedbackUploading
-                                            ? gt("Sending feedback")
-                                            : threadDetailLoading
-                                              ? gt("Messages loading")
-                                              : worktreeSetupBlocksSend
-                                                ? gt("Preparing worktree")
-                                                : projectCloneSendBlockReason))
+                                    : isArchivedThread
+                                      ? gt("Unarchive this thread to send messages.")
+                                      : (threadHandoffSendBlockReason(
+                                          activeThreadShell,
+                                          messages,
+                                        ) ??
+                                        (isEnvironmentChanging
+                                          ? gt("Preparing machine")
+                                          : isRevertingCheckpoint
+                                            ? gt("Rewinding conversation")
+                                            : feedbackUploading
+                                              ? gt("Sending feedback")
+                                              : threadDetailLoading
+                                                ? gt("Messages loading")
+                                                : worktreeSetupBlocksSend
+                                                  ? gt("Preparing worktree")
+                                                  : projectCloneSendBlockReason))
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 bannerItems={
@@ -4145,7 +4244,9 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {isDraftHeroState && composerBannerItems.length > 0 ? (
+                      {isDraftHeroState &&
+                      !draftGalleryHasUploads &&
+                      composerBannerItems.length > 0 ? (
                         // Out of flow, like the headline, so a notice never moves the centered composer.
                         // Short windows keep the notice in flow so it can use the space above.
                         <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
@@ -4160,6 +4261,28 @@ export default function ChatView(props: ChatViewProps) {
                   </div>
                 </div>
               </div>
+              {showDraftAttachmentGallery ? (
+                <div className="chat-composer-lane w-full">
+                  <div className="pointer-events-auto mx-auto w-full max-w-(--chat-content-max-width)">
+                    {draftGalleryHasUploads && composerBannerItems.length > 0 ? (
+                      <div className="flex flex-col gap-1 pb-2">
+                        <ComposerBannerStack items={composerBannerItems} detached />
+                      </div>
+                    ) : null}
+                    <div>
+                      <DraftAttachmentGallery
+                        key={`${environmentId}:${activeThreadKey}`}
+                        environmentId={environmentId}
+                        projectId={activeProjectRef?.projectId ?? null}
+                        scrollRoot={composerOverlayElement}
+                        onHasAnyUploadsChange={(hasAny) =>
+                          setDraftGalleryUploadsKnown({ environmentId, hasAny })
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser && !embedded ? (

@@ -58,6 +58,7 @@ export function startTimelinePositionRestore({
   listOpenedOn,
   rememberedPosition: position,
   citationPending,
+  jumpPending = false,
   releaseForFind,
   onPositioned,
 }: {
@@ -68,6 +69,7 @@ export function startTimelinePositionRestore({
   readonly listOpenedOn: string | null;
   readonly rememberedPosition: RememberedTimelinePosition | undefined;
   readonly citationPending: boolean;
+  readonly jumpPending?: boolean;
   /**
    * Find was open when the list started showing the thread. Opening find is
    * navigation, so follow lets go; the thread still opens where it was left,
@@ -76,8 +78,8 @@ export function startTimelinePositionRestore({
   readonly releaseForFind: boolean;
   readonly onPositioned: (identity: string) => void;
 }): () => void {
-  if (citationPending) {
-    // The citation scroll owns positioning once the list has mounted.
+  if (citationPending || jumpPending) {
+    // Citation and upload-moment navigation own positioning once the list has mounted.
     onPositioned(listIdentityKey);
     return () => {};
   }

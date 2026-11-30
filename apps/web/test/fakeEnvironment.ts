@@ -17,6 +17,7 @@ import {
   RunId,
   RuntimeRequestId,
   ServerConfig,
+  type ServerConfigStreamEvent,
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -32,6 +33,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
+  OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2TurnItem,
   type TerminalMetadataStreamEvent,
   type ResolvedKeybindingsConfig,
@@ -108,14 +110,20 @@ export const CLAUDE_PROVIDER = {
 };
 
 const decodeServerConfig = Schema.decodeUnknownSync(ServerConfig);
+const encodeThreadHistoryPage = Schema.encodeSync(OrchestrationV2ThreadHistoryPage);
 const makeServerConfig = (
   providers: ReadonlyArray<unknown>,
   supportsIssues = false,
+  supportsAttachmentLibrary = false,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
       ...descriptor,
-      capabilities: { ...descriptor.capabilities, issues: supportsIssues },
+      capabilities: {
+        ...descriptor.capabilities,
+        issues: supportsIssues,
+        ...(supportsAttachmentLibrary ? { attachmentLibrary: true } : {}),
+      },
     },
     auth,
     cwd: "/workspace/render",
@@ -236,6 +244,10 @@ export interface FakeThread {
   readonly providerSubagentOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
+  /** Makes this an archived thread omitted from the active shell list. */
+  readonly archivedAt?: DateTime.Utc | null;
+  /** Initial older history page returned from `/api/orchestration/threads/:threadId/history`. */
+  readonly olderItems?: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -247,6 +259,8 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  readonly checkpoints?: OrchestrationV2ThreadProjection["checkpoints"];
+  readonly tags?: ReadonlyArray<string>;
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -345,9 +359,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdBy: thread.providerSubagentOf ? "agent" : "user",
     creationSource: thread.providerSubagentOf ? "provider" : "web",
     latestRunId: latest?.id ?? null,
-    activeRunId: null,
+    activeRunId: latest?.status === "running" ? latest.id : null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
-    status: latest ? "completed" : "idle",
+    status: latest?.status === "running" ? "running" : latest ? "completed" : "idle",
     pendingRuntimeRequest: null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
@@ -356,11 +370,12 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     visibleItemCount: thread.items.length,
     createdAt: AT,
     updatedAt: AT,
-    archivedAt: null,
+    archivedAt: thread.archivedAt ?? null,
     settledOverride: thread.olderSettled ? "settled" : null,
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.tags === undefined ? {} : { tags: [...thread.tags] }),
   };
 }
 
@@ -393,11 +408,12 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       creationSource: shell.creationSource,
       createdAt: AT,
       updatedAt: AT,
-      archivedAt: null,
+      archivedAt: thread.archivedAt ?? null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
       lastVisitedAt: AT,
       deletedAt: null,
+      ...(thread.tags === undefined ? {} : { tags: [...thread.tags] }),
     },
     runs: [...thread.runs],
     attempts: [],
@@ -411,7 +427,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     plans: [],
     turnItems: [...thread.items],
     checkpointScopes: [],
-    checkpoints: [],
+    checkpoints: [...(thread.checkpoints ?? [])],
     contextHandoffs: [],
     contextTransfers: [],
     visibleTurnItems,
@@ -438,6 +454,7 @@ let pendingDispatches: Array<{
 let pendingAssetUrls: Array<Deferred.Deferred<AssetCreateUrlResult>> = [];
 let sequence = 1;
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
+const serverConfigSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
@@ -451,6 +468,28 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
       return Stream.fromQueue(queue);
     }),
   );
+
+const subscribeServerConfig = () =>
+  subscribe<ServerConfigStreamEvent>(
+    [{ version: 1, type: "snapshot", config: serverConfig() }],
+    (queue) => {
+      serverConfigSubscribers.add(queue);
+      return () => {
+        serverConfigSubscribers.delete(queue);
+      };
+    },
+  );
+
+const publishServerConfig = () => {
+  const event: ServerConfigStreamEvent = {
+    version: 1,
+    type: "snapshot",
+    config: serverConfig(),
+  };
+  for (const queue of serverConfigSubscribers) {
+    Effect.runSync(Queue.offer(queue, event));
+  }
+};
 
 const handlers: Record<string, (input: never) => unknown> = {
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
@@ -504,8 +543,10 @@ const handlers: Record<string, (input: never) => unknown> = {
             schemaVersion: 1,
             snapshotSequence: sequence,
             projects,
-            threads: threads.filter((thread) => !thread.olderSettled).map(shellOf),
-            archivedThreads: [],
+            threads: threads
+              .filter((thread) => !thread.olderSettled && thread.archivedAt == null)
+              .map(shellOf),
+            archivedThreads: threads.filter((thread) => thread.archivedAt != null).map(shellOf),
           },
         },
         { kind: "synchronized" },
@@ -522,7 +563,14 @@ const handlers: Record<string, (input: never) => unknown> = {
     if (!thread) return Stream.never;
     return subscribe<OrchestrationV2ThreadStreamItem>(
       [
-        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+        {
+          kind: "snapshot",
+          snapshotSequence: sequence,
+          projection: projectionOf(thread),
+          ...(thread.olderItems && thread.olderItems.length > 0
+            ? { hasMoreHistory: true, historyCursor: "page-1" }
+            : {}),
+        },
         { kind: "synchronized" },
       ],
       (queue) => {
@@ -535,13 +583,21 @@ const handlers: Record<string, (input: never) => unknown> = {
       },
     );
   },
+  [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input: { readonly threadId: ThreadId }) => {
+    const thread = threads.find((candidate) => candidate.id === input.threadId);
+    return thread ? Effect.succeed(projectionOf(thread)) : Effect.never;
+  },
   [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input: { readonly threadId: ThreadId }) => {
     const rootOf = (thread: FakeThread) => parentOf(thread) ?? thread.id;
-    const requested = threads.find((candidate) => candidate.id === input.threadId);
+    const requested = threads.find(
+      (candidate) => candidate.id === input.threadId && candidate.archivedAt == null,
+    );
     return Effect.succeed({
       snapshotSequence: sequence,
       threads: requested
-        ? threads.filter((thread) => rootOf(thread) === rootOf(requested)).map(shellOf)
+        ? threads
+            .filter((thread) => thread.archivedAt == null && rootOf(thread) === rootOf(requested))
+            .map(shellOf)
         : [],
     });
   },
@@ -552,8 +608,7 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
-  [WS_METHODS.subscribeServerConfig]: () =>
-    subscribe([{ version: 1 as const, type: "snapshot" as const, config: serverConfig() }]),
+  [WS_METHODS.subscribeServerConfig]: () => subscribeServerConfig(),
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -569,8 +624,7 @@ const client = new Proxy(handlers, {
 const session: EnvironmentConnectionLease["session"] = {
   client: client as unknown as WsRpcProtocolClient,
   initialConfig: Effect.sync(serverConfig),
-  subscribeServerConfig: () =>
-    subscribe([{ version: 1 as const, type: "snapshot" as const, config: serverConfig() }]),
+  subscribeServerConfig: () => subscribeServerConfig(),
   ready: Effect.void,
   probe: Effect.void,
   inboundFrames: Effect.succeed(0),
@@ -611,20 +665,30 @@ export function installFakeEnvironment(
   options?: {
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
+    readonly settings?: Partial<ServerConfig["settings"]>;
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
+    readonly attachmentLibrary?: boolean;
+    readonly onFetch?: (url: URL, init?: RequestInit) => Response | Promise<Response | null> | null;
   },
 ): Disposable {
   threads = fixtures;
+  const baseConfig = makeServerConfig(
+    options?.providers ?? [CODEX_PROVIDER],
+    fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
+    options?.attachmentLibrary === true,
+  );
   baseServerConfig = {
-    ...makeServerConfig(
-      options?.providers ?? [CODEX_PROVIDER],
-      fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
-    ),
+    ...baseConfig,
+    settings: {
+      ...baseConfig.settings,
+      ...options?.settings,
+    },
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
+  publishServerConfig();
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
@@ -639,6 +703,34 @@ export function installFakeEnvironment(
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);
+    if (options?.onFetch) {
+      const handled = await options.onFetch(url, init);
+      if (handled) return handled;
+    }
+    const historyMatch = /^\/api\/orchestration\/threads\/([^/]+)\/history$/.exec(url.pathname);
+    if (historyMatch?.[1]) {
+      const threadId = decodeURIComponent(historyMatch[1]);
+      const thread = threads.find((candidate) => candidate.id === threadId);
+      if (thread?.olderItems) {
+        const items: OrchestrationV2ProjectedTurnItem[] = thread.olderItems.map(
+          (item, position) => ({
+            position,
+            visibility: "local",
+            sourceThreadId: thread.id,
+            sourceItemId: item.id,
+            item,
+          }),
+        );
+        return json(
+          encodeThreadHistoryPage({
+            snapshotSequence: sequence,
+            items,
+            nextCursor: null,
+            hasMoreHistory: false,
+          }),
+        );
+      }
+    }
     if (url.pathname === "/.well-known/t3/environment") return json(encodedDescriptor);
     if (url.pathname === "/api/auth/session") {
       return json({
@@ -658,6 +750,7 @@ export function installFakeEnvironment(
       globalThis.fetch = realFetch;
       threads = [];
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
+      publishServerConfig();
       dispatched = [];
       acceptCommands = false;
       projects = [project];

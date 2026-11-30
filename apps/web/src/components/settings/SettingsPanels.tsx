@@ -1349,6 +1349,35 @@ export function ChatSettingsPanel() {
             }
           />
         </AdvancedSettings>
+        <SettingsRow
+          {...setting("show-recent-uploads-on-new-threads")}
+          description={gt(
+            "Show a scrollable gallery of recent uploads below the centered composer on new threads.",
+          )}
+          resetAction={
+            settings.showRecentUploadsOnNewThreads !==
+            DEFAULT_UNIFIED_SETTINGS.showRecentUploadsOnNewThreads ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset recent uploads gallery setting to default")}
+                onClick={() =>
+                  updateSettings({
+                    showRecentUploadsOnNewThreads:
+                      DEFAULT_UNIFIED_SETTINGS.showRecentUploadsOnNewThreads,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.showRecentUploadsOnNewThreads}
+              onCheckedChange={(checked) =>
+                updateSettings({ showRecentUploadsOnNewThreads: Boolean(checked) })
+              }
+              aria-label={gt("Show recent uploads on new threads")}
+            />
+          }
+        />
       </SettingsSection>
 
       <SettingsSection id="follow-ups" title={gt("Follow-ups")}>

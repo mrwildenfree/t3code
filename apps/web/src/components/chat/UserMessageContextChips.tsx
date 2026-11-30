@@ -1,4 +1,5 @@
 import { msg, T, useGT, useMessages } from "gt-react";
+import { cn } from "~/lib/utils";
 import type { MessageResolver } from "~/i18n/messages";
 import { useNativeFileDrag } from "../../useNativeFileDrag";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
@@ -62,7 +63,11 @@ import {
   formatReviewCommentFence,
   type ReviewCommentContext,
 } from "../../reviewCommentContext";
-import { TimelineRowCtx } from "./timelineRowContext";
+import {
+  isTimelineAttachmentJumpHighlighted,
+  TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+  TimelineRowCtx,
+} from "./timelineRowContext";
 import { userMessageFileLabel } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -558,29 +563,59 @@ export function UserMessageContextReferenceChip(props: {
   record: KnownComposerContextRecord | undefined;
   annotationImage: ChatImageAttachment | null;
   attachment: ChatImageAttachment | ChatFileAttachment | null;
+  timelineRowId?: string;
+  slot?: number;
   onExpandImage: (image: ChatImageAttachment) => void;
   onExpandVideo: (file: ChatFileAttachment) => void;
   onOpenFile: (file: ChatFileAttachment) => void;
 }) {
-  const { resolvedTheme, activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const { resolvedTheme, activeThreadEnvironmentId, jumpHighlight } = use(TimelineRowCtx);
   const m = useMessages();
   const copyMarkdown = formatComposerContextReference({
     kind: props.reference.kind,
     contextId: props.reference.contextId as ComposerContextId,
     label: props.reference.label,
   });
-  return userMessageContextPresentationRegistry.render(props.reference.kind, props.record, {
-    environmentId: activeThreadEnvironmentId,
-    reference: props.reference,
-    annotationImage: props.annotationImage,
-    attachment: props.attachment,
-    resolvedTheme,
-    copyMarkdown,
-    onExpandImage: props.onExpandImage,
-    onExpandVideo: props.onExpandVideo,
-    onOpenFile: props.onOpenFile,
-    m,
-  });
+  const rendered = userMessageContextPresentationRegistry.render(
+    props.reference.kind,
+    props.record,
+    {
+      environmentId: activeThreadEnvironmentId,
+      reference: props.reference,
+      annotationImage: props.annotationImage,
+      attachment: props.attachment,
+      resolvedTheme,
+      copyMarkdown,
+      onExpandImage: props.onExpandImage,
+      onExpandVideo: props.onExpandVideo,
+      onOpenFile: props.onOpenFile,
+      m,
+    },
+  );
+  if (props.attachment === null) {
+    return rendered;
+  }
+  const highlighted = isTimelineAttachmentJumpHighlighted(
+    jumpHighlight,
+    {
+      ...(props.timelineRowId === undefined ? {} : { rowId: props.timelineRowId }),
+      ...(props.slot === undefined ? {} : { slot: props.slot }),
+    },
+    props.attachment.id,
+  );
+  return (
+    <span
+      data-attachment-jump-id={props.attachment.id}
+      data-attachment-jump-slot={props.slot}
+      data-jump-highlighted={highlighted ? "true" : undefined}
+      className={cn(
+        "inline-flex max-w-full rounded-md align-middle",
+        highlighted && TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME,
+      )}
+    >
+      {rendered}
+    </span>
+  );
 }
 
 function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentContext }) {

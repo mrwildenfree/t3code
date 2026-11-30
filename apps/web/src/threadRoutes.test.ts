@@ -256,6 +256,55 @@ describe("threadRoutes", () => {
     },
   );
 
+  it("keeps archived threads readable only when allowArchived is enabled", () => {
+    const projection = makeThreadProjectionFixture();
+    const removedAt = DateTime.makeUnsafe("2026-01-02T00:00:00Z");
+    const route = {
+      bootstrapComplete: true,
+      serverThreadExists: false,
+      serverThreadDeleted: false,
+      draftThreadExists: false,
+    };
+
+    expect(
+      resolveThreadRouteRenderState({
+        ...route,
+        allowArchived: true,
+        unlistedThreadDetail: {
+          ...EMPTY_ENVIRONMENT_THREAD_STATE,
+          status: "live",
+          data: Option.some({
+            ...projection,
+            thread: {
+              ...projection.thread,
+              deletedAt: null,
+              archivedAt: removedAt,
+            },
+          }),
+        },
+      }),
+    ).toBe("ready");
+
+    expect(
+      resolveThreadRouteRenderState({
+        ...route,
+        allowArchived: true,
+        unlistedThreadDetail: {
+          ...EMPTY_ENVIRONMENT_THREAD_STATE,
+          status: "live",
+          data: Option.some({
+            ...projection,
+            thread: {
+              ...projection.thread,
+              deletedAt: removedAt,
+              archivedAt: removedAt,
+            },
+          }),
+        },
+      }),
+    ).toBe("missing");
+  });
+
   it("waits for the live shell before redirecting a deleted thread", () => {
     expect(
       resolveThreadRouteRenderState({

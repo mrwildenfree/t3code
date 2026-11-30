@@ -8,6 +8,7 @@ import type {
   WorktreeSetupSnapshot,
 } from "@t3tools/contracts";
 import {
+  type ChatAttachmentId,
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2TurnItem,
@@ -46,6 +47,45 @@ export interface TurnItemSource {
   }) => Atom.Atom<AsyncResult.AsyncResult<CommandOutputView, unknown>>;
 }
 
+export interface TimelineJumpHighlight {
+  readonly requestId: string;
+  readonly rowId: string;
+  readonly entryId: string;
+  readonly attachmentId: ChatAttachmentId | null;
+  readonly slot: number | null;
+  readonly questionId: string | null;
+  readonly rowFallback: boolean;
+}
+
+export const TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME =
+  "ring-2 ring-ring/80 ring-offset-2 ring-offset-background transition-shadow";
+
+export function isTimelineAttachmentJumpHighlighted(
+  highlight: TimelineJumpHighlight | null,
+  match: {
+    readonly rowId?: string;
+    readonly entryId?: string;
+    readonly slot?: number;
+    readonly questionId?: string;
+  },
+  attachmentId: string,
+): boolean {
+  if (!highlight || highlight.attachmentId !== attachmentId) return false;
+  if (match.rowId !== undefined && highlight.rowId !== match.rowId) return false;
+  if (match.entryId !== undefined && highlight.entryId !== match.entryId) return false;
+  if (highlight.slot !== null && match.slot !== undefined && highlight.slot !== match.slot) {
+    return false;
+  }
+  if (
+    highlight.questionId !== null &&
+    match.questionId !== undefined &&
+    highlight.questionId !== match.questionId
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export interface TimelineRowSharedState {
   pendingApprovals: ReadonlyMap<RuntimeRequestId, PendingApproval>;
   respondingRequestIds: ReadonlyArray<RuntimeRequestId>;
@@ -54,6 +94,7 @@ export interface TimelineRowSharedState {
     | ((requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => Promise<unknown>)
     | undefined;
   citationRequest: AssistantCitationTarget | null;
+  jumpHighlight: TimelineJumpHighlight | null;
   /** Absent hides "Reply", as in the guest view. */
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;
   listRef: React.RefObject<LegendListRef | null>;
