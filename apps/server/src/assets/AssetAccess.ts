@@ -165,6 +165,8 @@ const AssetClaimsSchema = Schema.Union([
     fileName: Schema.optionalKey(Schema.String),
     mimeType: Schema.optionalKey(Schema.String),
     renderIntent: Schema.optionalKey(Schema.Literal("mcp-app")),
+    device: Schema.optionalKey(Schema.String),
+    inode: Schema.optionalKey(Schema.String),
     expiresAt: Schema.Number,
   }),
   Schema.Struct({
@@ -745,22 +747,42 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       break;
     }
     case "attachment": {
+      const attachmentResource = input.resource;
       const config = yield* ServerConfig.ServerConfig;
       const attachmentPath = resolveAttachmentPathById({
         attachmentsDir: config.attachmentsDir,
-        attachmentId: input.resource.attachmentId,
+        attachmentId: attachmentResource.attachmentId,
       });
       if (!attachmentPath) {
         return yield* new AssetAttachmentNotFoundError({
-          resource: input.resource,
+          resource: attachmentResource,
         });
       }
-      const extension = parseAttachmentFileExtension(input.resource.attachmentId);
+      const attachmentStat = yield* ProjectFaviconResolver.optionOnNotFound(
+        fileSystem.stat(attachmentPath),
+      ).pipe(
+        Effect.tapError((cause) =>
+          Effect.logError("Failed to inspect attachment asset before signing.", {
+            attachmentId: attachmentResource.attachmentId,
+            path: attachmentPath,
+            cause,
+          }),
+        ),
+        Effect.orElseSucceed(() => Option.none()),
+      );
+      if (Option.isNone(attachmentStat) || attachmentStat.value.type !== "File") {
+        return yield* new AssetAttachmentNotFoundError({
+          resource: attachmentResource,
+        });
+      }
+      const device = attachmentStat.value.dev.toString();
+      const inode = Option.getOrUndefined(attachmentStat.value.ino)?.toString();
+      const extension = parseAttachmentFileExtension(attachmentResource.attachmentId);
       const isGenericFile = extension !== null;
-      const videoMimeType = input.resource.mimeType?.split(";", 1)[0]?.trim() ?? "";
+      const videoMimeType = attachmentResource.mimeType?.split(";", 1)[0]?.trim() ?? "";
       const isVideo = INLINE_VIDEO_MIME_TYPE_PATTERN.test(videoMimeType);
       const inlinePreviewMimeType =
-        input.resource.disposition === "inline" && extension !== null
+        attachmentResource.disposition === "inline" && extension !== null
           ? inlinePreviewMimeTypeForExtension(extension)
           : undefined;
       if (!isGenericFile) {
@@ -769,24 +791,33 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           Effect.orElseSucceed(() => null),
         );
       }
-      const download = isGenericFile && !isVideo && inlinePreviewMimeType === undefined;
+      const forcedDownload = attachmentResource.disposition === "attachment";
+      const download =
+        forcedDownload || (isGenericFile && !isVideo && inlinePreviewMimeType === undefined);
       // A client-named type is kept only where it cannot make the bytes render as a document.
       const mimeType =
         inlinePreviewMimeType ??
-        (isVideo ? videoMimeType : download ? input.resource.mimeType : undefined);
+        (isVideo && !forcedDownload
+          ? videoMimeType
+          : download && isGenericFile
+            ? attachmentResource.mimeType
+            : undefined);
       claims = {
         version: 1,
         kind: "attachment",
-        attachmentId: input.resource.attachmentId,
+        attachmentId: attachmentResource.attachmentId,
         ...(download ? { download: true } : {}),
-        ...(input.resource.fileName !== undefined ? { fileName: input.resource.fileName } : {}),
+        ...(attachmentResource.fileName !== undefined
+          ? { fileName: attachmentResource.fileName }
+          : {}),
         ...(mimeType !== undefined ? { mimeType } : {}),
-        ...(input.resource.renderIntent === "mcp-app" && inlinePreviewMimeType === "text/html"
+        ...(attachmentResource.renderIntent === "mcp-app" && inlinePreviewMimeType === "text/html"
           ? { renderIntent: "mcp-app" as const }
           : {}),
+        ...(inode !== undefined ? { device, inode } : {}),
         expiresAt,
       };
-      fileName = input.resource.fileName ?? path.basename(attachmentPath);
+      fileName = attachmentResource.fileName ?? path.basename(attachmentPath);
       break;
     }
     case "project-favicon": {
@@ -1039,7 +1070,11 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       ),
       Effect.orElseSucceed(() => Option.none()),
     );
-    return Option.isSome(info) && info.value.type === "File"
+    return Option.isSome(info) &&
+      info.value.type === "File" &&
+      (claims.device === undefined || info.value.dev.toString() === claims.device) &&
+      (claims.inode === undefined ||
+        Option.getOrUndefined(info.value.ino)?.toString() === claims.inode)
       ? ({
           kind: "file",
           path: attachmentPath,

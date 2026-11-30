@@ -1,0 +1,190 @@
+import type {
+  AttachmentLibraryGetUsagesInput,
+  AttachmentLibraryListInput,
+  MessageId,
+  ProjectId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import { GENERIC_MIME_TYPES } from "@t3tools/shared/image";
+import type * as Statement from "effect/sql/Statement";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+export interface OccurrenceRow {
+  attachment_id: string;
+  attachment_type: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  group_key: string;
+  available: number;
+  is_image: number;
+  width: number | null;
+  height: number | null;
+  message_id: MessageId;
+  display_id: ThreadId;
+  thread_id: ThreadId;
+  project_id: ProjectId;
+  project_title: string;
+  thread_title: string;
+  branch: string | null;
+  archived: number;
+  run_id: string | null;
+  slot: number;
+  created_at: string;
+  turn_item_id: TurnItemId | null;
+  question_id: string | null;
+  qa_request_id: string | null;
+}
+
+export type AttachmentLibraryFilterInput = Pick<
+  AttachmentLibraryListInput & AttachmentLibraryGetUsagesInput,
+  "projectId" | "includeArchived" | "hiddenTags"
+> & {
+  readonly kind?: AttachmentLibraryListInput["kind"];
+};
+
+const extensions = [
+  "png",
+  "gif",
+  "jpeg",
+  "jpg",
+  "webp",
+  "svg",
+  "heic",
+  "heif",
+  "tif",
+  "tiff",
+  "avif",
+  "bmp",
+  "ico",
+];
+const genericMimeTypes = JSON.stringify([...GENERIC_MIME_TYPES]);
+const normalizedMime = "lower(trim(substr(a.mime_type,1,instr(a.mime_type || ';',';') - 1)))";
+const genericImageName = extensions.map((ext) => `lower(a.name) LIKE '%.${ext}'`).join(" OR ");
+
+function normalizedHiddenTags(hiddenTags: ReadonlyArray<string> | undefined): string[] {
+  if (!hiddenTags || hiddenTags.length === 0) return [];
+  return Array.from(new Set(hiddenTags.map((tag) => tag.trim()).filter(Boolean))).toSorted();
+}
+
+function threadHasHiddenTag(sql: SqlClient.SqlClient, alias: "t" | "dp", hiddenTagsJson: string) {
+  return sql`EXISTS (
+    SELECT 1 FROM json_each(
+      CASE WHEN json_valid(${sql.literal(alias)}.payload_json)
+        AND json_type(${sql.literal(alias)}.payload_json, '$.tags') = 'array'
+        THEN json_extract(${sql.literal(alias)}.payload_json, '$.tags') ELSE '[]' END
+    ) tag WHERE tag.value IN (SELECT value FROM json_each(${hiddenTagsJson}))
+  )`;
+}
+
+// A fork inherits its parent's inherited prefix plus the selected local runs. Only destinations
+// need to be listed and live. The immediate child supplies each ancestor's independent cutoff.
+export const visibleOccurrences = (
+  sql: SqlClient.SqlClient,
+  input: AttachmentLibraryFilterInput,
+) => {
+  const hiddenTags = normalizedHiddenTags(input.hiddenTags);
+  const hiddenTagsJson = hiddenTags.length > 0 ? JSON.stringify(hiddenTags) : null;
+  return sql`
+  WITH RECURSIVE destinations AS (
+    SELECT t.thread_id AS display_id, t.project_id, p.title AS project_title, t.title AS thread_title,
+      t.payload_json ->> '$.branch' AS branch, t.archived_at IS NOT NULL AS archived
+    FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id = t.project_id
+    WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL
+      AND t.payload_json ->> '$.lineage.relationshipToParent' IS NOT 'subagent'
+      AND t.payload_json ->> '$.lineage.workflowStep' IS NOT 1
+      AND t.payload_json ->> '$.lineage.sideChat' IS NOT 1
+      ${input.projectId ? sql`AND t.project_id = ${input.projectId}` : sql``}
+      ${input.includeArchived === false ? sql`AND t.archived_at IS NULL` : sql``}
+      ${
+        hiddenTagsJson !== null
+          ? sql`AND NOT ${threadHasHiddenTag(sql, "t", hiddenTagsJson)}
+            AND (t.payload_json ->> '$.delegatedFrom.threadId' IS NULL OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads dp
+              WHERE dp.thread_id = t.payload_json ->> '$.delegatedFrom.threadId'
+                AND dp.deleted_at IS NULL
+                AND NOT ${threadHasHiddenTag(sql, "dp", hiddenTagsJson)}
+            ))`
+          : sql``
+      }
+  ), sources(display_id, source_id, child_id) AS (
+    SELECT display_id, display_id, NULL FROM destinations
+    UNION
+    SELECT s.display_id, cutoff.thread_id, t.thread_id FROM sources s
+    JOIN orchestration_v2_projection_threads t ON t.thread_id = s.source_id
+    JOIN orchestration_v2_projection_runs cutoff ON cutoff.run_id = t.payload_json ->> '$.forkedFrom.runId'
+      AND cutoff.thread_id = t.payload_json ->> '$.forkedFrom.threadId'
+    WHERE t.payload_json ->> '$.forkedFrom.type' = 'run' AND t.payload_json ->> '$.lineage.sideChat' IS NOT 1
+  ), visible AS (
+    SELECT a.*, d.*, COALESCE('sha256:' || i.sha256, 'id:' || a.attachment_id) AS group_key,
+      i.width, i.height, COALESCE(i.state = 'verified', 0) AS available,
+      (a.attachment_type = 'image' OR (a.attachment_type = 'file' AND (
+        ${sql.literal(normalizedMime)} LIKE 'image/%' OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
+          AND (${sql.literal(genericImageName)}))))) AS is_image
+    FROM sources s JOIN destinations d USING(display_id)
+    JOIN orchestration_v2_projection_message_attachments a ON a.thread_id = s.source_id
+    LEFT JOIN orchestration_v2_attachment_identities i USING(attachment_id)
+    LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = a.run_id AND r.thread_id = a.thread_id
+    LEFT JOIN orchestration_v2_projection_threads child ON child.thread_id = s.child_id
+    LEFT JOIN orchestration_v2_projection_runs cutoff ON cutoff.run_id = child.payload_json ->> '$.forkedFrom.runId'
+    WHERE (a.qa_request_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_message_attachments async_att
+      WHERE async_att.thread_id = a.thread_id
+        AND async_att.message_id = 'async-answer:' || a.qa_request_id
+    )) AND (a.turn_item_id IS NOT NULL OR r.status IS NULL OR r.status NOT IN ('cancelled','queued') OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items item
+      WHERE item.thread_id=a.thread_id AND item.run_id=a.run_id
+        AND item.type IN ('user_message','assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json,'$.messageId') = +a.message_id
+        AND (item.payload_json ->> '$.inputIntent' IS NOT 'queued_turn'
+          OR (r.status <> 'queued' AND r.payload_json ->> '$.startedAt' IS NOT NULL))
+    )) AND CASE WHEN s.child_id IS NULL THEN r.status IS NOT 'rolled_back'
+      WHEN a.run_id IS NULL THEN EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads src WHERE src.thread_id = s.source_id
+          AND src.payload_json ->> '$.historyOrigin' = 'v1_import')
+      ELSE r.ordinal <= cutoff.ordinal AND CASE WHEN child.fork_run_ids_json IS NULL
+        THEN NOT coalesce(r.status = 'rolled_back' AND julianday(r.completed_at) < julianday(child.created_at),0)
+        ELSE a.run_id IN (SELECT value FROM json_each(child.fork_run_ids_json)) END END
+  ), eligible AS (
+    SELECT * FROM visible ${input.kind === "images" ? sql`WHERE is_image` : input.kind === "files" ? sql`WHERE NOT is_image` : sql``}
+  )`;
+};
+
+export const momentOrder =
+  "created_at DESC, display_id COLLATE BINARY, thread_id COLLATE BINARY, message_id COLLATE BINARY, slot";
+
+export interface GroupRow extends OccurrenceRow {
+  latest_used: string;
+  first_used: string;
+  usage_count: number;
+  thread_count: number;
+  latest_message_id: MessageId;
+  latest_turn_item_id: TurnItemId | null;
+  latest_question_id: string | null;
+  latest_thread_id: ThreadId;
+  latest_project_id: ProjectId;
+  latest_project_title: string;
+  latest_title: string;
+  latest_archived: number;
+}
+
+export const grouped = (sql: SqlClient.SqlClient, filter: Statement.Fragment) => sql`
+  , selected AS (SELECT * FROM eligible WHERE ${filter}), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY group_key ORDER BY ${sql.literal(momentOrder)}) AS recent,
+      row_number() OVER (PARTITION BY group_key ORDER BY available DESC, ${sql.literal(momentOrder)}) AS representative
+    FROM selected
+  ), summary AS (
+    SELECT group_key, min(created_at) AS first_used, max(created_at) AS latest_used,
+      count(DISTINCT message_id) AS usage_count, count(DISTINCT display_id) AS thread_count
+    FROM selected GROUP BY group_key
+  ), groups AS (
+    SELECT rep.*, summary.first_used, summary.latest_used,
+      summary.usage_count, summary.thread_count, latest.message_id AS latest_message_id,
+      latest.turn_item_id AS latest_turn_item_id, latest.question_id AS latest_question_id,
+      latest.display_id AS latest_thread_id, latest.project_id AS latest_project_id,
+      latest.project_title AS latest_project_title, latest.thread_title AS latest_title,
+      latest.archived AS latest_archived
+    FROM summary JOIN ranked rep USING(group_key) JOIN ranked latest USING(group_key)
+    WHERE rep.representative = 1 AND latest.recent = 1
+  )`;

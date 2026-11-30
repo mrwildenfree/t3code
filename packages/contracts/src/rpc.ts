@@ -195,6 +195,7 @@ import {
   ReviewDiffPreviewResult,
 } from "./review.ts";
 import { KeybindingsConfigError } from "./keybindings.ts";
+import { AttachmentLibraryError } from "./attachmentLibrary.ts";
 import { OrchestrationSearchThreadsError } from "./threadSearch.ts";
 import {
   ProviderMcpSignInCompleteInput,
@@ -2254,6 +2255,21 @@ const WsOrchestrationV2SearchThreadStreamRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2ListAttachmentsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.listAttachments, {
+  payload: OrchestrationV2RpcSchemas.listAttachments.input,
+  success: OrchestrationV2RpcSchemas.listAttachments.output,
+  error: Schema.Union([AttachmentLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsOrchestrationV2GetAttachmentUsagesRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getAttachmentUsages,
+  {
+    payload: OrchestrationV2RpcSchemas.getAttachmentUsages.input,
+    success: OrchestrationV2RpcSchemas.getAttachmentUsages.output,
+    error: Schema.Union([AttachmentLibraryError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2SearchThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.searchThreads, {
   payload: OrchestrationV2SearchThreadsInput,
   success: OrchestrationV2SearchThreadsResult,
@@ -2839,6 +2855,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetTurnItemRpc,
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,
+  WsOrchestrationV2ListAttachmentsRpc,
+  WsOrchestrationV2GetAttachmentUsagesRpc,
   WsOrchestrationV2SearchThreadsRpc,
   WsOrchestrationV2SearchThreadRpc,
   WsOrchestrationV2SearchThreadStreamRpc,

@@ -146,6 +146,13 @@ export function createThreadFamilyAtoms<R, ER, E>(
     ),
   );
 
+  const isMountedAtom = Atom.family((key: string) => {
+    const [environmentId] = JSON.parse(key) as [EnvironmentId, ThreadId];
+    return Atom.make((get) => get(mountsAtom(environmentId)).has(`family:${key}`)).pipe(
+      Atom.withLabel(`environment-thread-family-mounted:${key}`),
+    );
+  });
+
   const familyRowsAtom = Atom.family((key: string) =>
     Atom.make((get): ReadonlyArray<OrchestrationV2ThreadFamily> => {
       const family = selectEnvironmentQueryData(get(familyAtom(key)));
@@ -252,6 +259,9 @@ export function createThreadFamilyAtoms<R, ER, E>(
     /** The current generation's family read, for decisions that need a settled answer. */
     familyAtom: (environmentId: EnvironmentId, threadId: ThreadId) =>
       familyAtom(familyKey(environmentId, threadId)),
+    /** Whether `mount` currently holds this thread's family in the merged shell rows. */
+    isMountedAtom: (environmentId: EnvironmentId, threadId: ThreadId) =>
+      isMountedAtom(familyKey(environmentId, threadId)),
     mount,
     mountRows,
     refresh,

@@ -65,6 +65,7 @@ import {
   type AcpRegistryListSessionsInput,
   type AcpRegistrySetProviderInput,
   OrchestrationGetFullThreadDiffError,
+  AttachmentLibraryReadError,
   OrchestrationSearchThreadsError,
   OrchestrationV2SearchThreadError,
   OrchestrationGetTurnDiffError,
@@ -190,6 +191,7 @@ import {
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as AttachmentLibrary from "./orchestration-v2/AttachmentLibrary.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
@@ -1509,6 +1511,7 @@ export const layerWsRpc = (
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
       const scratchThreadPromotion = yield* ScratchThreadPromotion.ScratchThreadPromotion;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
+      const attachmentLibrary = yield* AttachmentLibrary.AttachmentLibrary;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
 
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -2204,6 +2207,22 @@ export const layerWsRpc = (
           threadManagement
             .searchThreadStream(input)
             .pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
+        [ORCHESTRATION_V2_WS_METHODS.listAttachments]: (input) =>
+          attachmentLibrary
+            .list(input)
+            .pipe(
+              Effect.catchDefect((cause) =>
+                Effect.fail(new AttachmentLibraryReadError({ operation: "list", cause })),
+              ),
+            ),
+        [ORCHESTRATION_V2_WS_METHODS.getAttachmentUsages]: (input) =>
+          attachmentLibrary
+            .getUsages(input)
+            .pipe(
+              Effect.catchDefect((cause) =>
+                Effect.fail(new AttachmentLibraryReadError({ operation: "usages", cause })),
+              ),
+            ),
         [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
           ThreadSearch.searchThreadsWithOlderSettledRows({
             request: input,

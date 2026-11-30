@@ -1,3 +1,9 @@
+import {
+  AttachmentLibraryListInput,
+  AttachmentLibraryListResult,
+  AttachmentLibraryGetUsagesInput,
+  AttachmentLibraryGetUsagesResult,
+} from "./attachmentLibrary.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
@@ -4258,6 +4264,8 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
+  listAttachments: "orchestration.listAttachments",
+  getAttachmentUsages: "orchestration.getAttachmentUsages",
   searchThreads: "orchestration.searchThreads",
   searchThread: "orchestration.searchThread",
   searchThreadStream: "orchestration.searchThreadStream",
@@ -4924,6 +4932,11 @@ export class OrchestrationV2SearchThreadError extends Schema.TaggedError<Orchest
 }
 
 export const OrchestrationV2RpcSchemas = {
+  listAttachments: { input: AttachmentLibraryListInput, output: AttachmentLibraryListResult },
+  getAttachmentUsages: {
+    input: AttachmentLibraryGetUsagesInput,
+    output: AttachmentLibraryGetUsagesResult,
+  },
   searchThread: {
     input: OrchestrationV2SearchThreadInput,
     output: OrchestrationV2SearchThreadResult,

@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import type { ChatAttachment } from "@t3tools/contracts";
@@ -177,13 +178,13 @@ export function resolveAttachmentPath(input: {
   });
 }
 
-export function resolveAttachmentPathById(input: {
+function attachmentPathCandidatesById(input: {
   readonly attachmentsDir: string;
   readonly attachmentId: string;
-}): string | null {
+}): ReadonlyArray<string> {
   const normalizedId = normalizeAttachmentRelativePath(input.attachmentId);
   if (!normalizedId || normalizedId.includes("/") || normalizedId.includes(".")) {
-    return null;
+    return [];
   }
   const fileExtension = parseAttachmentFileExtension(normalizedId);
   if (fileExtension) {
@@ -191,15 +192,44 @@ export function resolveAttachmentPathById(input: {
       attachmentsDir: input.attachmentsDir,
       relativePath: `${normalizedId}.${fileExtension.toLowerCase()}`,
     });
-    return filePath && NodeFS.existsSync(filePath) ? filePath : null;
+    return filePath ? [filePath] : [];
   }
+  const candidates: string[] = [];
   for (const extension of ATTACHMENT_FILENAME_EXTENSIONS) {
     const maybePath = resolveAttachmentRelativePath({
       attachmentsDir: input.attachmentsDir,
       relativePath: `${normalizedId}${extension}`,
     });
-    if (maybePath && NodeFS.existsSync(maybePath)) {
-      return maybePath;
+    if (maybePath) candidates.push(maybePath);
+  }
+  return candidates;
+}
+
+export function resolveAttachmentPathById(input: {
+  readonly attachmentsDir: string;
+  readonly attachmentId: string;
+}): string | null {
+  for (const candidate of attachmentPathCandidatesById(input)) {
+    if (NodeFS.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export async function resolveAttachmentPathByIdAsync(input: {
+  readonly attachmentsDir: string;
+  readonly attachmentId: string;
+}): Promise<string | null> {
+  for (const candidate of attachmentPathCandidatesById(input)) {
+    try {
+      await NodeFSP.lstat(candidate);
+      return candidate;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        continue;
+      }
+      return candidate;
     }
   }
   return null;

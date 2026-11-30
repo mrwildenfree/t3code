@@ -491,6 +491,10 @@
       "types": "./src/state/threadSettled.ts",
       "default": "./src/state/threadSettled.ts"
     },
+    "./state/attachment-library": {
+      "types": "./src/state/attachmentLibrary.ts",
+      "default": "./src/state/attachmentLibrary.ts"
+    },
     "./state/thread-search": {
       "types": "./src/state/threadSearch.ts",
       "default": "./src/state/threadSearch.ts"

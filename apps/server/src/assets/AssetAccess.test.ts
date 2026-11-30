@@ -1886,6 +1886,14 @@ describe("AssetAccess", () => {
       expect(
         yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
       ).toEqual({ kind: "file", path: attachmentPath });
+
+      // Replacing the underlying file under a new inode invalidates existing signed attachment URLs.
+      const replacementPath = path.join(config.attachmentsDir, `${attachmentId}.tmp`);
+      yield* fileSystem.writeFile(replacementPath, screenshotPng);
+      yield* fileSystem.rename(replacementPath, attachmentPath);
+      expect(
+        yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
+      ).toBeNull();
     }).pipe(Effect.provide(layerTest)),
   );
   it.effect("issues project favicon capabilities with a signed fallback", () =>

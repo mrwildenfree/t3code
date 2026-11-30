@@ -232,6 +232,18 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       completeWhen: (result) => result.complete !== false,
       idleTtlMs: 0,
     }),
+    listAttachments: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:list-attachments",
+      tag: ORCHESTRATION_V2_WS_METHODS.listAttachments,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
+    getAttachmentUsages: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:get-attachment-usages",
+      tag: ORCHESTRATION_V2_WS_METHODS.getAttachmentUsages,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
     threadSearch: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-search",
       tag: ORCHESTRATION_V2_WS_METHODS.searchThreads,
