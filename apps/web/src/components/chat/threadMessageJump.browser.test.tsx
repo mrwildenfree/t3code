@@ -246,6 +246,126 @@ describe("threadMessageJump", () => {
     );
   });
 
+  it("keeps the target in view after a jump into a thread whose timeline has not mounted yet", async () => {
+    await using _cleanup = jumpTestScope();
+    await page.viewport(1280, 800);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const threadId = ThreadId.make("thread-cold-jump");
+    const attachmentId = ChatAttachmentId.make("att-cold-shot");
+    const items = Array.from({ length: 6 }, (_, idx) =>
+      makeTurnPair(
+        threadId,
+        idx,
+        idx === 1 ? { id: attachmentId, name: "cold-shot.png" } : undefined,
+      ),
+    ).flat();
+    const runs = Array.from({ length: 6 }, (_, idx) => ({
+      id: RunId.make(`${threadId}-run-${idx}`),
+      threadId,
+      ordinal: idx + 1,
+      providerInstanceId: "codex" as never,
+      modelSelection: { instanceId: "codex" as never, model: "gpt-5.4" },
+      providerThreadId: null,
+      userMessageId: MessageId.make(`${threadId}-msg-user-${idx}`),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "completed" as const,
+      requestedAt: AT,
+      startedAt: AT,
+      completedAt: AT,
+      checkpointId: null,
+      contextHandoffId: null,
+    }));
+
+    // The thread's history arrives after the route opened, as on a cold load.
+    using _env = installFakeEnvironment([{ id: threadId, title: "Cold Jump", runs, items }], {
+      acceptCommands: true,
+      threadSnapshotDelayMs: 400,
+      attachmentLibrary: true,
+      onFetch: (url) => (url.pathname === "/api/assets/fake" ? pngResponse() : null),
+    });
+    // The tile's image URL resolves once the jump settled, so the row can grow after the scroll.
+    let releaseAssetUrl = () => {};
+    const assetUrlGate = new Promise<void>((resolve) => {
+      releaseAssetUrl = resolve;
+    });
+    let assetUrlResolved = false;
+    using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+      Effect.promise(() => assetUrlGate).pipe(
+        Effect.map(() => {
+          assetUrlResolved = true;
+          return { relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 };
+        }),
+      ),
+    );
+    using _listRpc = answerRpc(ORCHESTRATION_V2_WS_METHODS.listAttachments, () =>
+      Effect.succeed({ items: [], nextCursor: null, totalCount: 0, revision: 1 }),
+    );
+
+    // The request lands before any timeline exists, as when the gallery opens another thread.
+    requestThreadMessageJump({
+      environmentId: ENVIRONMENT_ID,
+      threadId,
+      target: {
+        kind: "message",
+        messageId: MessageId.make(`${threadId}-msg-user-1`),
+        attachmentId,
+        slot: 0,
+      },
+    });
+
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threadId}`] }),
+    );
+    await router.load();
+    await using screen = await render(<AppRoot router={router} />, { router: false });
+
+    const targetTop = () => {
+      const scroller = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+      const tile = screen.container.querySelector<HTMLElement>(
+        `[data-attachment-jump-id="${attachmentId}"]`,
+      );
+      if (!scroller || !tile) return null;
+      return {
+        offset: tile.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+        scrollTop: scroller.scrollTop,
+        max: scroller.scrollHeight - scroller.clientHeight,
+      };
+    };
+
+    await vi.waitFor(
+      () => {
+        const tile = screen.container.querySelector<HTMLElement>(
+          `[data-attachment-jump-id="${attachmentId}"]`,
+        );
+        expect(tile?.getAttribute("data-jump-highlighted")).toBe("true");
+      },
+      { timeout: 10_000 },
+    );
+    // Settling hands the list back to live follow. A follow left engaged scrolls the list to its
+    // end, so sample the position across polls instead of reading it once.
+    releaseAssetUrl();
+    const samples: Array<ReturnType<typeof targetTop>> = [];
+    await vi.waitFor(
+      () => {
+        samples.push(targetTop());
+        expect(assetUrlResolved).toBe(true);
+        expect(samples.length).toBeGreaterThan(20);
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+    for (const position of samples) {
+      expect(position).not.toBeNull();
+      expect(position!.max).toBeGreaterThan(0);
+      expect(position!.scrollTop).toBeLessThan(position!.max - 1);
+      expect(position!.offset).toBeGreaterThanOrEqual(0);
+    }
+  });
+
   it("opens archived threads read-only without unarchiving or allowing question/checkpoint mutations", async () => {
     await using _cleanup = jumpTestScope();
     await page.viewport(1280, 800);

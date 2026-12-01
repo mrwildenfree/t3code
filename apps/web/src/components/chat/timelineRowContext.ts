@@ -57,8 +57,11 @@ export interface TimelineJumpHighlight {
   readonly rowFallback: boolean;
 }
 
+// Drawn inside the border box: rows clip to their own bounds, so an outer ring is cut off at the
+// row edge. Media tiles carry an edge overlay above their image, which takes the inset ring; the
+// outline covers tiles without one.
 export const TIMELINE_JUMP_HIGHLIGHT_CLASS_NAME =
-  "ring-2 ring-ring/80 ring-offset-2 ring-offset-background transition-shadow";
+  "outline-2 -outline-offset-2 outline-ring/80 after:shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--color-ring)_80%,transparent)]";
 
 export function isTimelineAttachmentJumpHighlighted(
   highlight: TimelineJumpHighlight | null,

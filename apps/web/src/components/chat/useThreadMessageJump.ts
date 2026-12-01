@@ -247,6 +247,10 @@ export function useThreadMessageJump({
     if (nav.dismissed || nav.scrolled) return;
 
     nav.scrolled = true;
+    // A cold thread has no list when the request arrives, so the release in
+    // ensureNavForRequest found no viewport. Release again now that one exists, or the
+    // follow that settling re-enables scrolls the list back to its end.
+    releaseFollow();
     const requestId = request.requestId;
     const rowId = phase.rowId;
     const entryId = phase.entryId;

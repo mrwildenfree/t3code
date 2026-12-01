@@ -447,6 +447,7 @@ let dispatched: OrchestrationV2Command[] = [];
 let acceptCommands = false;
 let projects: ReadonlyArray<OrchestrationProjectShell> = [project];
 let holdCommand: (command: OrchestrationV2Command) => boolean = () => false;
+let threadSnapshotDelayMs = 0;
 let pendingDispatches: Array<{
   readonly command: OrchestrationV2Command;
   readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
@@ -574,7 +575,7 @@ const handlers: Record<string, (input: never) => unknown> = {
   [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: { readonly threadId: ThreadId }) => {
     const thread = threads.find((candidate) => candidate.id === input.threadId);
     if (!thread) return Stream.never;
-    return subscribe<OrchestrationV2ThreadStreamItem>(
+    const snapshot = subscribe<OrchestrationV2ThreadStreamItem>(
       [
         {
           kind: "snapshot",
@@ -595,6 +596,9 @@ const handlers: Record<string, (input: never) => unknown> = {
         };
       },
     );
+    return threadSnapshotDelayMs > 0
+      ? Stream.unwrap(Effect.sleep(threadSnapshotDelayMs).pipe(Effect.as(snapshot)))
+      : snapshot;
   },
   [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input: { readonly threadId: ThreadId }) => {
     const thread = threads.find((candidate) => candidate.id === input.threadId);
@@ -682,6 +686,8 @@ export function installFakeEnvironment(
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
+    /** Delays each thread subscription's snapshot, so a thread opens before its history arrives. */
+    readonly threadSnapshotDelayMs?: number;
     readonly providers?: ReadonlyArray<unknown>;
     readonly attachmentLibrary?: boolean;
     readonly onFetch?: (url: URL, init?: RequestInit) => Response | Promise<Response | null> | null;
@@ -714,6 +720,7 @@ export function installFakeEnvironment(
   ];
   publishShellSnapshot();
   holdCommand = options?.holdCommand ?? (() => false);
+  threadSnapshotDelayMs = options?.threadSnapshotDelayMs ?? 0;
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);
@@ -769,6 +776,7 @@ export function installFakeEnvironment(
       acceptCommands = false;
       projects = [project];
       holdCommand = () => false;
+      threadSnapshotDelayMs = 0;
       pendingDispatches = [];
       pendingAssetUrls = [];
     },
