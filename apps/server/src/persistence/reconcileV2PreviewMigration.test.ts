@@ -103,6 +103,7 @@ describe("V2 preview upgrade", () => {
         [121, "AgentFeedbackErrorCode"],
         [122, "WorkflowOpenedRunReceipts"],
         [123, "MessageAttachmentOccurrences"],
+        [124, "AgentAttachmentOccurrences"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -249,6 +250,7 @@ describe("V2 preview upgrade", () => {
         [121, "AgentFeedbackErrorCode"],
         [122, "WorkflowOpenedRunReceipts"],
         [123, "MessageAttachmentOccurrences"],
+        [124, "AgentAttachmentOccurrences"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

@@ -196,10 +196,20 @@ export const makeIdentityResolverWithHooks = Effect.fn("AttachmentLibrary.makeId
     );
 
     const refreshLibrary = Effect.fn("AttachmentLibrary.refreshIdentities")(function* (options?: {
+      readonly includeToolFiles?: boolean;
       readonly onlyUncached?: boolean;
     }) {
       yield* fullRefreshLock.withPermits(1)(
         Effect.gen(function* () {
+          if (options?.includeToolFiles) {
+            const toolFiles = yield* NodeSqliteClient.readOnly(sql<{ attachment_id: string }>`
+              ${visibleOccurrences(sql, { source: "agent" })}
+              SELECT DISTINCT attachment_id FROM eligible WHERE tool_output_json IS NOT NULL AND slot = 0`);
+            yield* Effect.forEach(toolFiles, (file) => refresh(file.attachment_id, false), {
+              concurrency: 4,
+              discard: true,
+            });
+          }
           const [revBefore] = yield* NodeSqliteClient.readOnly(
             sql<{
               projection_revision: number;
@@ -223,7 +233,7 @@ export const makeIdentityResolverWithHooks = Effect.fn("AttachmentLibrary.makeId
           const candidates = yield* NodeSqliteClient.readOnly(sql<
             CachedIdentity & { attachment_id: string; size_bytes: number }
           >`
-          ${visibleOccurrences(sql, {})} SELECT ids.*, i.sha256, i.actual_size_bytes, i.file_mtime_ms, i.file_dev, i.file_ino, i.file_ctime_ms, i.width, i.height, i.state
+          ${visibleOccurrences(sql, { source: "messages" })} SELECT ids.*, i.sha256, i.actual_size_bytes, i.file_mtime_ms, i.file_dev, i.file_ino, i.file_ctime_ms, i.width, i.height, i.state
           FROM (SELECT attachment_id, max(size_bytes) AS size_bytes FROM eligible GROUP BY attachment_id) ids
           LEFT JOIN orchestration_v2_attachment_identities i USING(attachment_id)`);
           const knownSizes = new Map<number, number>();
@@ -290,10 +300,21 @@ export const makeIdentityResolverWithHooks = Effect.fn("AttachmentLibrary.makeId
       readonly groupKey: string;
       readonly fallbackAttachmentId?: string;
     }) {
+      if (input.groupKey.startsWith("tool:")) {
+        const toolFiles = yield* NodeSqliteClient.readOnly(sql<{ attachment_id: string }>`
+          ${visibleOccurrences(sql, { source: "agent" })}
+          SELECT DISTINCT attachment_id FROM eligible
+          WHERE group_key = ${input.groupKey} AND tool_output_json IS NOT NULL AND slot = 0`);
+        yield* Effect.forEach(toolFiles, (file) => refresh(file.attachment_id, false), {
+          concurrency: 4,
+          discard: true,
+        });
+        return;
+      }
       const candidates = yield* NodeSqliteClient.readOnly(sql<
         CachedIdentity & { attachment_id: string; size_bytes: number; group_key: string }
       >`
-      ${visibleOccurrences(sql, {})} SELECT ids.*, i.sha256, i.actual_size_bytes, i.file_mtime_ms, i.file_dev, i.file_ino, i.file_ctime_ms, i.width, i.height, i.state
+      ${visibleOccurrences(sql, { source: "messages" })} SELECT ids.*, i.sha256, i.actual_size_bytes, i.file_mtime_ms, i.file_dev, i.file_ino, i.file_ctime_ms, i.width, i.height, i.state
       FROM (
         SELECT attachment_id, max(size_bytes) AS size_bytes, min(group_key) AS group_key
         FROM eligible
@@ -318,7 +339,7 @@ export const makeIdentityResolverWithHooks = Effect.fn("AttachmentLibrary.makeId
         height: number | null;
         state: Identity["state"] | null;
       }>`
-      ${visibleOccurrences(sql, {})} SELECT ids.attachment_id, ids.size_bytes, i.sha256, i.actual_size_bytes, i.file_mtime_ms, i.file_dev, i.file_ino, i.file_ctime_ms, i.width, i.height, i.state
+      ${visibleOccurrences(sql, { source: "messages" })} SELECT ids.attachment_id, ids.size_bytes, i.sha256, i.actual_size_bytes, i.file_mtime_ms, i.file_dev, i.file_ino, i.file_ctime_ms, i.width, i.height, i.state
       FROM (SELECT attachment_id, max(size_bytes) AS size_bytes FROM eligible GROUP BY attachment_id) ids
       LEFT JOIN orchestration_v2_attachment_identities i USING(attachment_id)
       WHERE coalesce(i.actual_size_bytes, ids.size_bytes) IN (SELECT value FROM json_each(${encodedTargetSizes}))`);

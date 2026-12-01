@@ -1,3 +1,4 @@
+import { AttachmentLibraryToolOutput } from "@t3tools/contracts";
 import type {
   AttachmentLibraryGetUsagesInput,
   AttachmentLibraryListInput,
@@ -13,8 +14,13 @@ import {
   WORKSPACE_IMAGE_PREVIEW_EXTENSIONS,
 } from "@t3tools/shared/mediaPreview";
 import { VIDEO_FILE_EXTENSIONS } from "@t3tools/shared/video";
+import * as Schema from "effect/Schema";
 import type * as Statement from "effect/sql/Statement";
 import type * as SqlClient from "effect/sql/SqlClient";
+
+export const decodeToolOutput = Schema.decodeUnknownSync(
+  Schema.fromJsonString(AttachmentLibraryToolOutput),
+);
 
 export interface OccurrenceRow {
   attachment_id: string;
@@ -43,6 +49,7 @@ export interface OccurrenceRow {
   turn_item_id: TurnItemId | null;
   question_id: string | null;
   qa_request_id: string | null;
+  tool_output_json: string | null;
 }
 
 export type AttachmentLibraryFilterInput = Pick<
@@ -56,6 +63,7 @@ export type AttachmentLibraryFilterInput = Pick<
   | "visibleDelegatedThreadIds"
 > & {
   readonly kind?: AttachmentLibraryListInput["kind"];
+  readonly source?: AttachmentLibraryListInput["source"] | "messages";
   readonly localEnvironmentId?: EnvironmentId;
 };
 
@@ -122,6 +130,25 @@ export const visibleOccurrences = (
     visibleDelegatedThreadIds.length > 0 ? JSON.stringify(visibleDelegatedThreadIds) : null;
   const enforceDelegatedVisibility = hiddenTagsJson !== null || input.anyEnvironmentHiding === true;
   const localEnvId = input.localEnvironmentId ?? null;
+  const source = input.source ?? "uploads";
+  const messageOccurrences = sql`
+    SELECT a.*, NULL AS tool_output_json FROM orchestration_v2_projection_message_attachments a
+    ${
+      source === "messages"
+        ? sql``
+        : sql`
+      LEFT JOIN orchestration_v2_projection_messages m ON m.message_id = a.message_id
+      WHERE ${
+        source === "agent"
+          ? sql`a.turn_item_id IS NULL AND (m.role = 'assistant' OR m.payload_json ->> '$.createdBy' IS 'agent')`
+          : sql`a.turn_item_id IS NOT NULL OR (m.role = 'user' AND m.payload_json ->> '$.createdBy' IS NOT 'agent')`
+      }`
+    }`;
+  const toolOccurrences = sql`
+    SELECT 'tool-item:' || turn_item_id AS message_id, slot + 1 AS slot, thread_id, run_id, created_at,
+      attachment_id, attachment_type, name, mime_type, size_bytes, turn_item_id,
+      NULL AS question_id, NULL AS qa_request_id, tool_output_json
+    FROM orchestration_v2_projection_tool_attachments`;
   return sql`
   WITH RECURSIVE ${
     enforceDelegatedVisibility
@@ -203,9 +230,18 @@ export const visibleOccurrences = (
     JOIN orchestration_v2_projection_runs cutoff ON cutoff.run_id = t.payload_json ->> '$.forkedFrom.runId'
       AND cutoff.thread_id = t.payload_json ->> '$.forkedFrom.threadId'
     WHERE t.payload_json ->> '$.forkedFrom.type' = 'run' AND t.payload_json ->> '$.lineage.sideChat' IS NOT 1
+  ), occurrences AS NOT MATERIALIZED (
+    ${messageOccurrences}
+    ${source === "agent" ? sql`UNION ALL ${toolOccurrences}` : sql``}
   ), visible AS (
-    SELECT a.*, d.*, COALESCE('sha256:' || i.sha256, 'id:' || a.attachment_id) AS group_key,
-      i.width, i.height, COALESCE(i.state = 'verified', 0) AS available,
+    SELECT a.message_id, a.slot, a.thread_id, a.run_id, a.created_at, a.attachment_id,
+      a.attachment_type, a.name, a.mime_type, a.turn_item_id, a.question_id,
+      a.qa_request_id, a.tool_output_json, d.*,
+      CASE WHEN a.tool_output_json IS NOT NULL THEN 'tool:' || a.attachment_id
+        ELSE COALESCE('sha256:' || i.sha256, 'id:' || a.attachment_id) END AS group_key,
+      CASE WHEN a.tool_output_json IS NOT NULL AND a.slot = 0 THEN COALESCE(i.actual_size_bytes, 0)
+        ELSE a.size_bytes END AS size_bytes,
+      i.width, i.height, (COALESCE(i.state = 'verified', 0) OR (a.tool_output_json IS NOT NULL AND a.slot > 0)) AS available,
       (a.attachment_type = 'image' OR (a.attachment_type = 'file' AND (
         ${sql.literal(normalizedMime)} LIKE 'image/%' OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
           AND (${sql.literal(genericImageName)}))))) AS is_image,
@@ -217,8 +253,9 @@ export const visibleOccurrences = (
         ${sql.literal(normalizedMime)} LIKE 'audio/%' OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
           AND (${sql.literal(genericAudioName)})))) AS is_audio
     FROM sources s JOIN destinations d USING(display_id)
-    JOIN orchestration_v2_projection_message_attachments a ON a.thread_id = s.source_id
-    LEFT JOIN orchestration_v2_attachment_identities i USING(attachment_id)
+    JOIN occurrences a ON a.thread_id = s.source_id
+    LEFT JOIN orchestration_v2_attachment_identities i ON i.attachment_id = a.attachment_id
+      AND (a.tool_output_json IS NULL OR a.slot = 0)
     LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = a.run_id AND r.thread_id = a.thread_id
     LEFT JOIN orchestration_v2_projection_threads child ON child.thread_id = s.child_id
     LEFT JOIN orchestration_v2_projection_runs cutoff ON cutoff.run_id = child.payload_json ->> '$.forkedFrom.runId'

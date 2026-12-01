@@ -14,7 +14,7 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
-import type { OccurrenceRow } from "./attachmentLibraryQuery.ts";
+import { decodeToolOutput, type OccurrenceRow } from "./attachmentLibraryQuery.ts";
 
 export function cleanMessage(text: string): string {
   const display = composerContextProviderTextForDisplay(upgradeLegacyContextMessage(text).text);
@@ -109,7 +109,11 @@ export const readUsage = Effect.fn("AttachmentLibrary.readUsage")(function* (
     attachmentId: row.attachment_id,
   };
 
-  if (row.turn_item_id !== null && row.question_id !== null) {
+  const toolOutput = row.tool_output_json === null ? null : decodeToolOutput(row.tool_output_json);
+  if (toolOutput !== null) {
+    messageData = { text: "", role: "assistant", actor: "agent" };
+    target = { kind: "tool-output", turnItemId: toolOutput.turnItemId };
+  } else if (row.turn_item_id !== null && row.question_id !== null) {
     let payloadJson = caches.qaItems.get(row.turn_item_id);
     if (payloadJson === undefined) {
       const [qaRow] = yield* sql<{
@@ -229,6 +233,7 @@ export const readUsage = Effect.fn("AttachmentLibrary.readUsage")(function* (
     createdBy: messageData?.actor ?? "user",
     createdAt: row.created_at,
     target,
+    ...(toolOutput === null ? {} : { toolName: toolOutput.toolName }),
     promptSnippet: snippet(messageData?.text ?? ""),
     assistantReplySnippet: replySnippet,
     runStatus: run ? bounded(run.status, 64) : null,

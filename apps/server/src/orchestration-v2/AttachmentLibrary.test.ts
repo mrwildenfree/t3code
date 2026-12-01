@@ -25,6 +25,7 @@ import { RPC_REQUIRED_SCOPES } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as AttachmentLibrary from "./AttachmentLibrary.ts";
+import { toolAttachmentMetadata } from "./attachmentLibraryToolOutputs.ts";
 import {
   FULL_REFRESH_TTL_MS,
   makeIdentityResolverWithHooks,
@@ -910,4 +911,79 @@ it.effect(
       assert.isAbove(observedIds.length, 0);
     }).pipe(Effect.provide(warmLayer));
   },
+);
+
+it.effect("separates agent assets from uploads and applies the same visibility to usages", () =>
+  Effect.gen(function* () {
+    const { library, sql, message, item, thread, write } = yield* setup;
+    yield* message("upload", "t", [file("upload")]);
+    yield* message("reply", "t", [file("assistant")], "", null, "assistant");
+    yield* message("sent", "t", [file("agent-sent")]);
+    yield* sql`UPDATE orchestration_v2_projection_messages
+      SET payload_json = json_set(payload_json, '$.createdBy', 'agent') WHERE message_id = 'sent'`;
+    const image = { type: "image", mimeType: "image/png", data: "YWJj" };
+    const screenshot = { toolName: "browser.take_screenshot", output: image };
+    yield* item("shot", "dynamic_tool", screenshot, 1);
+    yield* sql`UPDATE orchestration_v2_projection_turn_items SET
+      gallery_outputs_json = ${toolAttachmentMetadata("t", "shot", screenshot)} WHERE turn_item_id = 'shot'`;
+
+    const recordingId = "t-00000000-0000-4000-8000-000000000001-webm";
+    const recording = { toolName: "t3-code.preview_recording_stop", output: { id: recordingId } };
+    yield* item("recording", "dynamic_tool", recording, 2);
+    yield* sql`UPDATE orchestration_v2_projection_turn_items SET
+      gallery_outputs_json = ${toolAttachmentMetadata("t", "recording", recording)} WHERE turn_item_id = 'recording'`;
+    yield* write(recordingId, "video-file", ".webm");
+
+    assert.deepStrictEqual(
+      (yield* library.list({})).items.map((entry) => entry.attachmentId),
+      ["upload"],
+    );
+    const results = yield* library.list({ source: "agent" });
+    assert.strictEqual(results.totalCount, 4);
+    assert.deepInclude((yield* library.list({ source: "agent", kind: "video" })).items[0], {
+      attachmentId: recordingId,
+      sizeBytes: 10,
+      mimeType: "video/webm",
+      fileAvailable: true,
+    });
+    const firstPage = yield* library.list({ source: "agent", limit: 1 });
+    assert.strictEqual(
+      (yield* library.list({ cursor: firstPage.nextCursor! }).pipe(Effect.flip))._tag,
+      "AttachmentLibraryInvalidCursorError",
+    );
+    assert.strictEqual(
+      (yield* library.list({ source: "agent", excludeThreadIds: [ThreadId.make("t")] })).totalCount,
+      0,
+    );
+    assert.strictEqual((yield* library.list({ source: "agent", projectIds: [] })).totalCount, 0);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at} WHERE thread_id = 't'`;
+    assert.strictEqual(
+      (yield* library.list({ source: "agent", includeArchived: false })).totalCount,
+      0,
+    );
+    assert.isTrue(isList(results));
+    const shot = (yield* library.list({ source: "agent", kind: "images" })).items[0]!;
+    const usages = yield* library.getUsages({ source: "agent", groupKey: shot.groupKey });
+    assert.isTrue(isDetail(usages));
+    assert.deepStrictEqual(usages.usages[0]?.target, {
+      kind: "tool-output",
+      turnItemId: TurnItemId.make("shot"),
+    });
+    assert.deepInclude(usages.toolOutput, {
+      kind: "image",
+      toolName: "browser.take_screenshot",
+      index: 0,
+    });
+
+    yield* thread("hidden-parent", "p", { tags: ["private"] });
+    yield* sql`UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, '$.delegatedFrom.threadId', 'hidden-parent')
+      WHERE thread_id = 't'`;
+    const hidden = { source: "agent" as const, hiddenTags: ["private"] };
+    assert.strictEqual((yield* library.list(hidden)).totalCount, 0);
+    assert.strictEqual(
+      (yield* library.getUsages({ ...hidden, groupKey: shot.groupKey }).pipe(Effect.flip))._tag,
+      "AttachmentLibraryGroupNotFoundError",
+    );
+  }).pipe(Effect.provide(fixture)),
 );

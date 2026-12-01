@@ -106,6 +106,7 @@ import type * as Statement from "effect/sql/Statement";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { toolAttachmentMetadata } from "./attachmentLibraryToolOutputs.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -3246,6 +3247,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "turn-item.updated": {
+              const item = event.payload;
+              const galleryOutputs =
+                item.type === "dynamic_tool" && item.status === "completed"
+                  ? toolAttachmentMetadata(item.threadId, item.id, item)
+                  : null;
               const payloadJson = yield* encodeTurnItemPayload(event.payload);
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
               yield* sql`
@@ -3262,7 +3268,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status,
                 updated_at,
                 payload_json,
-                inline_work_output
+                inline_work_output,
+                gallery_outputs_json
               )
               VALUES (
                 ${event.payload.id},
@@ -3277,7 +3284,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.status},
                 ${updatedAt},
                 ${payloadJson},
-                ${event.payload.type === "dynamic_tool" && isInlineWorkOutput(payloadJson) ? 1 : 0}
+                ${galleryOutputs !== null || (item.type === "dynamic_tool" && isInlineWorkOutput(payloadJson)) ? 1 : 0},
+                ${galleryOutputs}
               )
               ON CONFLICT(turn_item_id)
               DO UPDATE SET
@@ -3292,7 +3300,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status = excluded.status,
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json,
-                inline_work_output = excluded.inline_work_output
+                inline_work_output = excluded.inline_work_output,
+                gallery_outputs_json = excluded.gallery_outputs_json
             `;
               break;
             }

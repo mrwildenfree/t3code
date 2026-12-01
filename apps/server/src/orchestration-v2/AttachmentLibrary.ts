@@ -35,6 +35,7 @@ import {
   sanitizeField,
 } from "./attachmentLibraryMoments.ts";
 import {
+  decodeToolOutput,
   grouped,
   momentOrder,
   visibleOccurrences,
@@ -128,6 +129,9 @@ function fileFields(row: GroupRow) {
     sizeBytes: row.size_bytes,
     fileAvailable: Boolean(row.available),
     dimensions,
+    ...(row.tool_output_json === null
+      ? {}
+      : { toolOutput: decodeToolOutput(row.tool_output_json) }),
   };
 }
 
@@ -230,9 +234,10 @@ const make = Effect.gen(function* () {
         | "message_id"
         | "turn_item_id"
         | "question_id"
-      >
+      > & { tool_name: string | null }
     >`
-      ${visible} SELECT group_key, name, mime_type, thread_title, project_title, message_id, turn_item_id, question_id FROM eligible`;
+      ${visible} SELECT group_key, name, mime_type, thread_title, project_title, message_id, turn_item_id, question_id,
+        tool_output_json ->> '$.toolName' AS tool_name FROM eligible`;
     const matching = new Set<string>();
     const groupsByMessage = new Map<string, Set<string>>();
     const groupsByQaItem = new Map<
@@ -241,16 +246,16 @@ const make = Effect.gen(function* () {
     >();
     for (const row of occurrences) {
       if (
-        [row.name, row.mime_type, row.thread_title, row.project_title].some((field) =>
-          field.toLowerCase().includes(query),
+        [row.name, row.mime_type, row.thread_title, row.project_title, row.tool_name ?? ""].some(
+          (field) => field.toLowerCase().includes(query),
         )
       ) {
         matching.add(row.group_key);
-      } else if (row.turn_item_id !== null) {
+      } else if (row.turn_item_id !== null && row.question_id !== null) {
         const list = groupsByQaItem.get(row.turn_item_id) ?? [];
         list.push({ groupKey: row.group_key, questionId: row.question_id });
         groupsByQaItem.set(row.turn_item_id, list);
-      } else {
+      } else if (row.tool_name === null) {
         const groups = groupsByMessage.get(row.message_id) ?? new Set<string>();
         groups.add(row.group_key);
         groupsByMessage.set(row.message_id, groups);
@@ -299,6 +304,7 @@ const make = Effect.gen(function* () {
   const buildFilterInput = (
     input: Pick<
       AttachmentLibraryListInput & AttachmentLibraryGetUsagesInput,
+      | "source"
       | "projectId"
       | "projectIds"
       | "includeArchived"
@@ -325,6 +331,7 @@ const make = Effect.gen(function* () {
     const excludeThreadIds = normalizedThreadScope(input.excludeThreadIds);
     const visibleDelegatedThreadIds = normalizedThreadScope(input.visibleDelegatedThreadIds);
     const filterInput: AttachmentLibraryFilterInput = {
+      source: input.source ?? "uploads",
       ...(projectScope !== null ? { projectIds: projectScope } : {}),
       ...(input.kind !== undefined ? { kind: input.kind } : {}),
       ...(input.includeArchived !== undefined ? { includeArchived: input.includeArchived } : {}),
@@ -363,6 +370,7 @@ const make = Effect.gen(function* () {
     } = buildFilterInput(input, serverContext);
     const scope = scopeKey([
       "list",
+      input.source ?? "uploads",
       serverContext?.localEnvironmentId ?? null,
       projectScope,
       input.kind ?? "all",
@@ -394,7 +402,7 @@ const make = Effect.gen(function* () {
       SELECT g.*, coalesce(m.payload_json ->> '$.text','') AS prompt, ti.payload_json AS qa_payload_json
       FROM groups g
       LEFT JOIN orchestration_v2_projection_messages m ON m.message_id = g.latest_message_id
-      LEFT JOIN orchestration_v2_projection_turn_items ti ON ti.turn_item_id = g.latest_turn_item_id
+      LEFT JOIN orchestration_v2_projection_turn_items ti ON ti.turn_item_id = g.latest_turn_item_id AND g.latest_question_id IS NOT NULL
       WHERE 1 ${listPosition ? sql`AND (latest_used < ${listPosition[0]} OR (latest_used = ${listPosition[0]} AND group_key COLLATE BINARY > ${listPosition[1]}))` : sql``}
       ORDER BY latest_used DESC, group_key COLLATE BINARY LIMIT ${limit + 1}`;
     const items: AttachmentLibraryGroupItem[] = [];
@@ -402,7 +410,7 @@ const make = Effect.gen(function* () {
     let bytes = jsonBytes({ items, nextCursor: null, totalCount, revision });
     for (const [index, row] of rows.slice(0, limit).entries()) {
       const promptText =
-        row.latest_turn_item_id !== null
+        row.latest_question_id !== null
           ? qaPromptTextFromPayload(row.qa_payload_json, row.latest_question_id)
           : row.prompt;
       const item: AttachmentLibraryGroupItem = {
@@ -446,7 +454,10 @@ const make = Effect.gen(function* () {
   const list = Effect.fn("AttachmentLibrary.list")(
     function* (input: AttachmentLibraryListInput, serverContext?: AttachmentLibraryServerContext) {
       return yield* consistentPage(
-        refreshLibrary(input.cursor !== undefined ? { onlyUncached: true } : undefined),
+        refreshLibrary({
+          onlyUncached: input.cursor !== undefined,
+          includeToolFiles: input.source === "agent",
+        }),
         (revision) => listPage(input, revision, serverContext),
       );
     },
@@ -491,6 +502,7 @@ const make = Effect.gen(function* () {
     const resolvedGroupKey = group.group_key;
     const scope = scopeKey([
       "usages",
+      input.source ?? "uploads",
       serverContext?.localEnvironmentId ?? null,
       resolvedGroupKey,
       projectScope,
@@ -574,7 +586,12 @@ const make = Effect.gen(function* () {
     const group = yield* NodeSqliteClient.readOnly(
       resolveGroupRow(input, buildFilterInput(input, serverContext).filterInput),
     );
-    if (group?.available && group.is_image && group.width === null)
+    if (
+      group?.available &&
+      group.is_image &&
+      group.width === null &&
+      group.tool_output_json === null
+    )
       yield* refresh(group.attachment_id, false, true);
   });
 

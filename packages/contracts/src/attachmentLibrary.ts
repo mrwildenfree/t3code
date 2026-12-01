@@ -27,6 +27,21 @@ const threadIds = Schema.Array(ThreadId).check(Schema.isMaxLength(2000));
 
 export const AttachmentLibraryKind = Schema.Literals(["all", "images", "video", "audio", "files"]);
 export type AttachmentLibraryKind = typeof AttachmentLibraryKind.Type;
+const AttachmentLibrarySource = Schema.Literals(["uploads", "agent"]);
+export type AttachmentLibrarySource = typeof AttachmentLibrarySource.Type;
+
+const toolFields = {
+  toolName: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  threadId: ThreadId,
+  turnItemId: TurnItemId,
+};
+export const AttachmentLibraryToolOutput = Schema.Union([
+  Schema.Struct({ ...toolFields, kind: Schema.Literal("image"), index: NonNegativeInt }),
+  Schema.Struct({ ...toolFields, kind: Schema.Literal("html-render"), title, height: PositiveInt }),
+  Schema.Struct({ ...toolFields, kind: Schema.Literals(["mcp-app", "recording"]) }),
+]);
+export type AttachmentLibraryToolOutput = typeof AttachmentLibraryToolOutput.Type;
+
 export const AttachmentLibraryMomentTarget = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("message"),
@@ -39,6 +54,7 @@ export const AttachmentLibraryMomentTarget = Schema.Union([
     turnItemId: TurnItemId,
     attachmentId: Schema.optionalKey(ChatAttachmentId),
   }),
+  Schema.Struct({ kind: Schema.Literal("tool-output"), turnItemId: TurnItemId }),
   Schema.Struct({
     kind: Schema.Literal("question-answer"),
     turnItemId: TurnItemId,
@@ -48,6 +64,7 @@ export const AttachmentLibraryMomentTarget = Schema.Union([
 ]);
 export type AttachmentLibraryMomentTarget = typeof AttachmentLibraryMomentTarget.Type;
 export const AttachmentLibraryListInput = Schema.Struct({
+  source: Schema.optionalKey(AttachmentLibrarySource),
   projectId: Schema.optionalKey(ProjectId),
   projectIds: Schema.optionalKey(projectIds),
   kind: Schema.optionalKey(AttachmentLibraryKind),
@@ -77,6 +94,7 @@ const fileFields = {
   sizeBytes: NonNegativeInt,
   fileAvailable: Schema.Boolean,
   dimensions: Schema.NullOr(AttachmentLibraryDimensions),
+  toolOutput: Schema.optionalKey(AttachmentLibraryToolOutput),
 };
 const momentFields = {
   projectId: ProjectId,
@@ -104,6 +122,7 @@ export const AttachmentLibraryListResult = Schema.Struct({
 });
 export type AttachmentLibraryListResult = typeof AttachmentLibraryListResult.Type;
 export const AttachmentLibraryGetUsagesInput = Schema.Struct({
+  source: Schema.optionalKey(AttachmentLibrarySource),
   groupKey,
   projectId: Schema.optionalKey(ProjectId),
   projectIds: Schema.optionalKey(projectIds),
@@ -132,6 +151,7 @@ export const AttachmentLibraryUsage = Schema.Struct({
   messageRole: Schema.Literals(["user", "assistant"]),
   createdBy: Schema.Literals(["user", "agent", "system"]),
   target: AttachmentLibraryMomentTarget,
+  toolName: Schema.optionalKey(toolFields.toolName),
   assistantReplySnippet: Schema.NullOr(snippet),
   runStatus: Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
   editedFileCount: NonNegativeInt,

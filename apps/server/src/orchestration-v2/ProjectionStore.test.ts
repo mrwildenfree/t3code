@@ -5248,6 +5248,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         { toolName: "mcp__t3_code__delegate_task" },
         { toolName: "mcp__docs__search", output: { next: "Delegate-Task" } },
         { toolName: "view_image", viewedImagePath: "/repo/screenshot.png" },
+        {
+          toolName: "browser.take_screenshot",
+          output: { type: "image", mimeType: "image/png", data: "YWJj" },
+        },
         { toolName: "mcp__docs__chart", output: { [MCP_APP_OUTPUT_KEY]: { uri: "ui://chart" } } },
         { toolName: "mcp__t3-code__send_to_user" },
         // OpenCode Code Mode reports a nested send_to_user call as one `execute` item.
@@ -5259,6 +5263,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           input: {},
           ...inline,
         });
+        assert.deepStrictEqual(
+          yield* sql`SELECT mime_type, slot FROM orchestration_v2_projection_tool_attachments WHERE turn_item_id = ${secondItemId}`,
+          inline.toolName === "browser.take_screenshot"
+            ? [{ mime_type: "image/png", slot: 0 }]
+            : [],
+        );
         const window = yield* projectionStore.getThreadSnapshotWindow(threadId, {
           rowLimit: sqlPageLimit,
           userTurnLimit: 10,
