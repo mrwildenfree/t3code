@@ -20,8 +20,10 @@ const title = Schema.String.check(Schema.isMaxLength(256));
 const snippet = Schema.String.check(Schema.isMaxLength(240));
 const operation = Schema.Literals(["list", "usages"]);
 const hiddenTags = Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
-  Schema.isMaxLength(100),
+  Schema.isMaxLength(5000),
 );
+const projectIds = Schema.Array(ProjectId).check(Schema.isMaxLength(200));
+const threadIds = Schema.Array(ThreadId).check(Schema.isMaxLength(2000));
 
 export const AttachmentLibraryKind = Schema.Literals(["all", "images", "video", "audio", "files"]);
 export type AttachmentLibraryKind = typeof AttachmentLibraryKind.Type;
@@ -47,9 +49,13 @@ export const AttachmentLibraryMomentTarget = Schema.Union([
 export type AttachmentLibraryMomentTarget = typeof AttachmentLibraryMomentTarget.Type;
 export const AttachmentLibraryListInput = Schema.Struct({
   projectId: Schema.optionalKey(ProjectId),
+  projectIds: Schema.optionalKey(projectIds),
   kind: Schema.optionalKey(AttachmentLibraryKind),
   includeArchived: Schema.optionalKey(Schema.Boolean),
   hiddenTags: Schema.optionalKey(hiddenTags),
+  anyEnvironmentHiding: Schema.optionalKey(Schema.Boolean),
+  excludeThreadIds: Schema.optionalKey(threadIds),
+  visibleDelegatedThreadIds: Schema.optionalKey(threadIds),
   query: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(200))),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
   cursor: Schema.optionalKey(cursor),
@@ -100,8 +106,12 @@ export type AttachmentLibraryListResult = typeof AttachmentLibraryListResult.Typ
 export const AttachmentLibraryGetUsagesInput = Schema.Struct({
   groupKey,
   projectId: Schema.optionalKey(ProjectId),
+  projectIds: Schema.optionalKey(projectIds),
   includeArchived: Schema.optionalKey(Schema.Boolean),
   hiddenTags: Schema.optionalKey(hiddenTags),
+  anyEnvironmentHiding: Schema.optionalKey(Schema.Boolean),
+  excludeThreadIds: Schema.optionalKey(threadIds),
+  visibleDelegatedThreadIds: Schema.optionalKey(threadIds),
   fallbackAttachmentId: Schema.optionalKey(ChatAttachmentId),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 25 }))),
   cursor: Schema.optionalKey(cursor),

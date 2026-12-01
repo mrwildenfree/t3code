@@ -1,7 +1,7 @@
 import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
 import { useEffect, useRef, useState } from "react";
 
-import { useAssetUrlState } from "~/assets/assetUrls";
+import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 
 import { AudioPreview } from "./AudioPreview";
 
@@ -17,10 +17,12 @@ export function InlineAudioPreview(props: {
   const container = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
   const asset = useAssetUrlState(
     visible ? (props.environmentId ?? null) : null,
     visible ? (props.resource ?? null) : null,
   );
+  const refreshAssetUrl = useAssetUrlRefresh(props.environmentId ?? null, props.resource ?? null);
   const src = visible ? (asset._tag === "Success" ? asset.url : props.src) : undefined;
   const failed = asset._tag === "Failure" || (src !== undefined && failedSrc === src);
 
@@ -47,12 +49,16 @@ export function InlineAudioPreview(props: {
         src={src ?? ""}
         revision={
           props.resource
-            ? JSON.stringify([props.environmentId, props.resource])
-            : (props.src ?? null)
+            ? JSON.stringify([props.environmentId, props.resource, retryCount])
+            : `${props.src ?? ""}:${retryCount}`
         }
         failed={failed}
         onOpen={props.onOpen}
-        onRetry={() => setFailedSrc(null)}
+        onRetry={() => {
+          setFailedSrc(null);
+          setRetryCount((count) => count + 1);
+          void refreshAssetUrl().catch(() => {});
+        }}
         onError={() => setFailedSrc(src ?? null)}
       />
     </span>

@@ -75,10 +75,17 @@ export function AttachmentGalleryCard({
       ref={cardRef}
       type="button"
       data-attachment-card-key={item.groupKey}
-      aria-label={gt("Inspect {name} from {thread}", {
-        name: item.name,
-        thread: item.latestUsage.threadTitle,
-      })}
+      aria-label={
+        item.fileAvailable
+          ? gt("Inspect {name} from {thread}", {
+              name: item.name,
+              thread: item.latestUsage.threadTitle,
+            })
+          : gt("Inspect {name} from {thread} (unavailable)", {
+              name: item.name,
+              thread: item.latestUsage.threadTitle,
+            })
+      }
       onClick={onSelect}
       className={cn(
         "group/card flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-border/70 bg-card/60 text-left transition-colors",

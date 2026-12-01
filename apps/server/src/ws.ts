@@ -65,6 +65,8 @@ import {
   type AcpRegistryListSessionsInput,
   type AcpRegistrySetProviderInput,
   OrchestrationGetFullThreadDiffError,
+  type AttachmentLibraryGetUsagesInput,
+  type AttachmentLibraryListInput,
   AttachmentLibraryReadError,
   OrchestrationSearchThreadsError,
   OrchestrationV2SearchThreadError,
@@ -1694,6 +1696,46 @@ export const layerWsRpc = (
           ? effect
           : Effect.fail(rpcAuthorizationError(requiredScope));
 
+      const listAttachments = Effect.fn("ws.orchestrationV2.listAttachments")(
+        function* (input: AttachmentLibraryListInput) {
+          const [settings, descriptor] = yield* Effect.all([
+            serverSettings.getSettings.pipe(
+              Effect.mapError(
+                (cause) => new AttachmentLibraryReadError({ operation: "list", cause }),
+              ),
+            ),
+            serverEnvironment.getDescriptor,
+          ]);
+          return yield* attachmentLibrary.list(input, {
+            localEnvironmentId: descriptor.environmentId,
+            serverHiddenTags: settings.hideTaggedThreads ? settings.hiddenThreadTags : [],
+          });
+        },
+        Effect.catchDefect((cause) =>
+          Effect.fail(new AttachmentLibraryReadError({ operation: "list", cause })),
+        ),
+      );
+
+      const getAttachmentUsages = Effect.fn("ws.orchestrationV2.getAttachmentUsages")(
+        function* (input: AttachmentLibraryGetUsagesInput) {
+          const [settings, descriptor] = yield* Effect.all([
+            serverSettings.getSettings.pipe(
+              Effect.mapError(
+                (cause) => new AttachmentLibraryReadError({ operation: "usages", cause }),
+              ),
+            ),
+            serverEnvironment.getDescriptor,
+          ]);
+          return yield* attachmentLibrary.getUsages(input, {
+            localEnvironmentId: descriptor.environmentId,
+            serverHiddenTags: settings.hideTaggedThreads ? settings.hiddenThreadTags : [],
+          });
+        },
+        Effect.catchDefect((cause) =>
+          Effect.fail(new AttachmentLibraryReadError({ operation: "usages", cause })),
+        ),
+      );
+
       const listAcpRegistrySessions = Effect.fn("ws.acpRegistry.listSessions")(function* (
         input: AcpRegistryListSessionsInput,
       ) {
@@ -2207,22 +2249,8 @@ export const layerWsRpc = (
           threadManagement
             .searchThreadStream(input)
             .pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
-        [ORCHESTRATION_V2_WS_METHODS.listAttachments]: (input) =>
-          attachmentLibrary
-            .list(input)
-            .pipe(
-              Effect.catchDefect((cause) =>
-                Effect.fail(new AttachmentLibraryReadError({ operation: "list", cause })),
-              ),
-            ),
-        [ORCHESTRATION_V2_WS_METHODS.getAttachmentUsages]: (input) =>
-          attachmentLibrary
-            .getUsages(input)
-            .pipe(
-              Effect.catchDefect((cause) =>
-                Effect.fail(new AttachmentLibraryReadError({ operation: "usages", cause })),
-              ),
-            ),
+        [ORCHESTRATION_V2_WS_METHODS.listAttachments]: listAttachments,
+        [ORCHESTRATION_V2_WS_METHODS.getAttachmentUsages]: getAttachmentUsages,
         [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
           ThreadSearch.searchThreadsWithOlderSettledRows({
             request: input,

@@ -1827,14 +1827,18 @@ describe("AssetAccess", () => {
         const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
         const separatorIndex = suffix.indexOf("/");
 
-        expect(
-          yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
-        ).toEqual({
+        const resolved = yield* resolveAsset(
+          suffix.slice(0, separatorIndex),
+          suffix.slice(separatorIndex + 1),
+        );
+        expect(resolved).toMatchObject({
           kind: "file",
-          path: attachmentPath,
+          path: yield* fileSystem.realPath(attachmentPath),
           fileName: `report.${extension}`,
           mimeType,
+          file: { handle: expect.anything(), info: expect.anything() },
         });
+        expect(resolved).not.toHaveProperty("download");
       }
     }).pipe(Effect.provide(layerTest)),
   );
@@ -1883,9 +1887,17 @@ describe("AssetAccess", () => {
       const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
       const separatorIndex = suffix.indexOf("/");
 
-      expect(
-        yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
-      ).toEqual({ kind: "file", path: attachmentPath });
+      const resolved = yield* resolveAsset(
+        suffix.slice(0, separatorIndex),
+        suffix.slice(separatorIndex + 1),
+      );
+      expect(resolved).toMatchObject({
+        kind: "file",
+        path: yield* fileSystem.realPath(attachmentPath),
+        file: { handle: expect.anything(), info: expect.anything() },
+      });
+      expect(resolved).not.toHaveProperty("mimeType");
+      expect(resolved).not.toHaveProperty("download");
 
       // Replacing the underlying file under a new inode invalidates existing signed attachment URLs.
       const replacementPath = path.join(config.attachmentsDir, `${attachmentId}.tmp`);
@@ -1894,6 +1906,77 @@ describe("AssetAccess", () => {
       expect(
         yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
       ).toBeNull();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps attachment responses bound to the file opened during resolution", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const attachmentId = "thread-1-00000000-0000-4000-8000-000000000055-txt";
+      const attachmentPath = path.join(config.attachmentsDir, `${attachmentId}.txt`);
+      const tempPath = path.join(config.attachmentsDir, `${attachmentId}.next`);
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* fs.writeFileString(attachmentPath, "0123456789");
+
+      for (const [range, expected, status] of [
+        [undefined, "0123456789", 200],
+        ["bytes=2-5", "2345", 206],
+      ] as const) {
+        yield* fs.writeFileString(attachmentPath, "0123456789");
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "attachment",
+            attachmentId,
+            fileName: "notes.txt",
+            mimeType: "text/plain",
+            disposition: "inline",
+          },
+        });
+        const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const separator = suffix.indexOf("/");
+        const asset = yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1));
+        if (asset?.kind !== "file") throw new Error("Expected resolved attachment file");
+
+        // Replace on disk after resolveAsset; descriptor-backed stream must keep original bytes.
+        yield* fs.writeFileString(tempPath, "REPLACED!!");
+        yield* fs.rename(tempPath, attachmentPath);
+
+        const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset, range));
+        expect(response.status).toBe(status);
+        expect(yield* Effect.promise(() => response.text())).toBe(expected);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("forces download disposition on inline .ts files labeled video/mp2t", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const attachmentId = "thread-1-00000000-0000-4000-8000-000000000056-ts";
+      const attachmentPath = path.join(config.attachmentsDir, `${attachmentId}.ts`);
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* fs.writeFileString(attachmentPath, "export const x = 1;\n");
+
+      const issued = yield* issueAssetUrl({
+        resource: {
+          _tag: "attachment",
+          attachmentId,
+          fileName: "script.ts",
+          mimeType: "video/mp2t",
+          disposition: "inline",
+        },
+      });
+      const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separator = suffix.indexOf("/");
+      const resolved = yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1));
+      expect(resolved).toMatchObject({
+        kind: "file",
+        path: yield* fs.realPath(attachmentPath),
+        download: true,
+      });
     }).pipe(Effect.provide(layerTest)),
   );
   it.effect("issues project favicon capabilities with a signed fallback", () =>

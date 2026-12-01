@@ -1,6 +1,7 @@
 import type {
   AttachmentLibraryGetUsagesInput,
   AttachmentLibraryListInput,
+  EnvironmentId,
   MessageId,
   ProjectId,
   ThreadId,
@@ -46,13 +47,21 @@ export interface OccurrenceRow {
 
 export type AttachmentLibraryFilterInput = Pick<
   AttachmentLibraryListInput & AttachmentLibraryGetUsagesInput,
-  "projectId" | "includeArchived" | "hiddenTags"
+  | "projectId"
+  | "projectIds"
+  | "includeArchived"
+  | "hiddenTags"
+  | "anyEnvironmentHiding"
+  | "excludeThreadIds"
+  | "visibleDelegatedThreadIds"
 > & {
   readonly kind?: AttachmentLibraryListInput["kind"];
+  readonly localEnvironmentId?: EnvironmentId;
 };
 
 const genericMimeTypes = JSON.stringify(["", ...GENERIC_MIME_TYPES]);
-const normalizedMime = "lower(trim(substr(a.mime_type,1,instr(a.mime_type || ';',';') - 1)))";
+const normalizedMime =
+  "lower(trim(substr(a.mime_type,1,instr(a.mime_type || ';',';') - 1), char(9, 10, 13, 32)))";
 const genericImageName = WORKSPACE_IMAGE_PREVIEW_EXTENSIONS.map(
   (ext) => `lower(a.name) LIKE '%${ext}'`,
 ).join(" OR ");
@@ -66,6 +75,23 @@ const genericAudioName = WORKSPACE_AUDIO_PREVIEW_EXTENSIONS.map(
 function normalizedHiddenTags(hiddenTags: ReadonlyArray<string> | undefined): string[] {
   if (!hiddenTags || hiddenTags.length === 0) return [];
   return Array.from(new Set(hiddenTags.map((tag) => tag.trim()).filter(Boolean))).toSorted();
+}
+
+function normalizedProjectIds(
+  input: Pick<AttachmentLibraryFilterInput, "projectId" | "projectIds">,
+): ReadonlyArray<ProjectId> | null {
+  if (input.projectIds !== undefined) {
+    return Array.from(new Set(input.projectIds)).toSorted() as ReadonlyArray<ProjectId>;
+  }
+  if (input.projectId !== undefined) {
+    return [input.projectId];
+  }
+  return null;
+}
+
+function normalizedThreadIds(ids: ReadonlyArray<ThreadId> | undefined): string[] {
+  if (!ids || ids.length === 0) return [];
+  return Array.from(new Set(ids)).toSorted();
 }
 
 function threadHasHiddenTag(sql: SqlClient.SqlClient, alias: "t" | "dp", hiddenTagsJson: string) {
@@ -84,10 +110,46 @@ export const visibleOccurrences = (
   sql: SqlClient.SqlClient,
   input: AttachmentLibraryFilterInput,
 ) => {
+  const projectIds = normalizedProjectIds(input);
+  const projectIdsJson = projectIds !== null ? JSON.stringify(projectIds) : null;
   const hiddenTags = normalizedHiddenTags(input.hiddenTags);
   const hiddenTagsJson = hiddenTags.length > 0 ? JSON.stringify(hiddenTags) : null;
+  const excludeThreadIds = normalizedThreadIds(input.excludeThreadIds);
+  const excludeThreadIdsJson =
+    excludeThreadIds.length > 0 ? JSON.stringify(excludeThreadIds) : null;
+  const visibleDelegatedThreadIds = normalizedThreadIds(input.visibleDelegatedThreadIds);
+  const visibleDelegatedThreadIdsJson =
+    visibleDelegatedThreadIds.length > 0 ? JSON.stringify(visibleDelegatedThreadIds) : null;
+  const enforceDelegatedVisibility = hiddenTagsJson !== null || input.anyEnvironmentHiding === true;
+  const localEnvId = input.localEnvironmentId ?? null;
   return sql`
-  WITH RECURSIVE destinations AS (
+  WITH RECURSIVE ${
+    enforceDelegatedVisibility
+      ? sql`delegated_walk(origin_id, current_id, parent_id, parent_env) AS (
+          SELECT t.thread_id, t.thread_id,
+            t.payload_json ->> '$.delegatedFrom.threadId',
+            t.payload_json ->> '$.delegatedFrom.environmentId'
+          FROM orchestration_v2_projection_threads t
+          WHERE t.deleted_at IS NULL
+            AND nullif(trim(coalesce(t.payload_json ->> '$.delegatedFrom.threadId', '')), '') IS NOT NULL
+          UNION
+          SELECT w.origin_id, dp.thread_id,
+            dp.payload_json ->> '$.delegatedFrom.threadId',
+            dp.payload_json ->> '$.delegatedFrom.environmentId'
+          FROM delegated_walk w
+          JOIN orchestration_v2_projection_threads dp ON dp.thread_id = w.parent_id
+          WHERE w.parent_id IS NOT NULL
+            AND dp.deleted_at IS NULL
+            AND (${localEnvId === null ? sql`1` : sql`w.parent_env IS NULL OR w.parent_env = ${localEnvId}`})
+            ${
+              excludeThreadIdsJson !== null
+                ? sql`AND dp.thread_id NOT IN (SELECT value FROM json_each(${excludeThreadIdsJson}))`
+                : sql``
+            }
+            ${hiddenTagsJson !== null ? sql`AND NOT ${threadHasHiddenTag(sql, "dp", hiddenTagsJson)}` : sql``}
+        ), `
+      : sql``
+  }destinations AS (
     SELECT t.thread_id AS display_id, t.project_id, p.title AS project_title, t.title AS thread_title,
       t.payload_json ->> '$.branch' AS branch, t.archived_at IS NOT NULL AS archived
     FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id = t.project_id
@@ -95,17 +157,42 @@ export const visibleOccurrences = (
       AND t.payload_json ->> '$.lineage.relationshipToParent' IS NOT 'subagent'
       AND t.payload_json ->> '$.lineage.workflowStep' IS NOT 1
       AND t.payload_json ->> '$.lineage.sideChat' IS NOT 1
-      ${input.projectId ? sql`AND t.project_id = ${input.projectId}` : sql``}
+      ${
+        projectIdsJson !== null
+          ? projectIds!.length === 0
+            ? sql`AND 0`
+            : projectIds!.length === 1
+              ? sql`AND t.project_id = ${projectIds![0]!}`
+              : sql`AND t.project_id IN (SELECT value FROM json_each(${projectIdsJson}))`
+          : sql``
+      }
       ${input.includeArchived === false ? sql`AND t.archived_at IS NULL` : sql``}
       ${
+        excludeThreadIdsJson !== null
+          ? sql`AND t.thread_id NOT IN (SELECT value FROM json_each(${excludeThreadIdsJson}))`
+          : sql``
+      }
+      ${
         hiddenTagsJson !== null
-          ? sql`AND NOT ${threadHasHiddenTag(sql, "t", hiddenTagsJson)}
-            AND (t.payload_json ->> '$.delegatedFrom.threadId' IS NULL OR EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_threads dp
-              WHERE dp.thread_id = t.payload_json ->> '$.delegatedFrom.threadId'
-                AND dp.deleted_at IS NULL
-                AND NOT ${threadHasHiddenTag(sql, "dp", hiddenTagsJson)}
-            ))`
+          ? sql`AND NOT ${threadHasHiddenTag(sql, "t", hiddenTagsJson)}`
+          : sql``
+      }
+      ${
+        enforceDelegatedVisibility
+          ? sql`AND (
+              nullif(trim(coalesce(t.payload_json ->> '$.delegatedFrom.threadId', '')), '') IS NULL
+              ${
+                visibleDelegatedThreadIdsJson !== null
+                  ? sql`OR t.thread_id IN (SELECT value FROM json_each(${visibleDelegatedThreadIdsJson}))`
+                  : sql``
+              }
+              OR EXISTS (
+                SELECT 1 FROM delegated_walk w
+                WHERE w.origin_id = t.thread_id
+                  AND w.current_id <> t.thread_id
+                  AND nullif(trim(coalesce(w.parent_id, '')), '') IS NULL
+              )
+            )`
           : sql``
       }
   ), sources(display_id, source_id, child_id) AS (
@@ -186,10 +273,18 @@ export interface GroupRow extends OccurrenceRow {
   latest_archived: number;
 }
 
-export const grouped = (sql: SqlClient.SqlClient, filter: Statement.Fragment) => sql`
+export const grouped = (
+  sql: SqlClient.SqlClient,
+  filter: Statement.Fragment,
+  preferredAttachmentId?: string,
+) => sql`
   , selected AS (SELECT * FROM eligible WHERE ${filter}), ranked AS (
     SELECT *, row_number() OVER (PARTITION BY group_key ORDER BY ${sql.literal(momentOrder)}) AS recent,
-      row_number() OVER (PARTITION BY group_key ORDER BY available DESC, ${sql.literal(momentOrder)}) AS representative
+      row_number() OVER (PARTITION BY group_key ORDER BY available DESC${
+        preferredAttachmentId
+          ? sql`, CASE WHEN attachment_id = ${preferredAttachmentId} THEN 1 ELSE 0 END DESC`
+          : sql``
+      }, ${sql.literal(momentOrder)}) AS representative
     FROM selected
   ), summary AS (
     SELECT group_key, min(created_at) AS first_used, max(created_at) AS latest_used,

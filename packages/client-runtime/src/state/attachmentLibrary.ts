@@ -4,6 +4,8 @@ import type {
   AttachmentLibraryKind,
   AttachmentLibraryListInput,
   AttachmentLibraryListResult,
+  ProjectId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { binaryPreviewKind, filePreviewKind, officePreviewKind } from "@t3tools/shared/filePreview";
 import { GENERIC_MIME_TYPES } from "@t3tools/shared/image";
@@ -73,6 +75,33 @@ export function attachmentExtensionLabel(
   return "FILE";
 }
 
+const ATTACHMENT_UUID_EXT_PATTERN =
+  /-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-([a-z0-9]{1,10}))?$/i;
+
+/**
+ * Matches server-side `parseAttachmentFileExtension` (`AssetAccess.ts`) so document frames only
+ * open when the server is allowed to serve `inline` HTML/PDF instead of `Content-Disposition: attachment`.
+ */
+export function canRenderAttachmentInlineDocument(
+  attachmentId: string,
+  kind: "pdf" | "html",
+): boolean {
+  const match = ATTACHMENT_UUID_EXT_PATTERN.exec(attachmentId);
+  if (!match) {
+    return true;
+  }
+  const ext = match[1]?.toLowerCase() ?? null;
+  return kind === "pdf" ? ext === "pdf" : ext === "html" || ext === "htm";
+}
+
+function normalizeUniqueSortedIds<T extends string>(
+  ids: ReadonlyArray<T> | null | undefined,
+): ReadonlyArray<T> | undefined {
+  if (!ids || ids.length === 0) return undefined;
+  const unique = Array.from(new Set(ids)).sort() as T[];
+  return unique.length > 0 ? unique : undefined;
+}
+
 function normalizeAttachmentLibraryHiddenTags(
   hiddenTags: ReadonlyArray<string> | null | undefined,
 ): ReadonlyArray<string> | undefined {
@@ -81,25 +110,46 @@ function normalizeAttachmentLibraryHiddenTags(
     new Set(
       hiddenTags.map((tag) => tag.trim()).filter((tag) => tag.length > 0 && tag.length <= 128),
     ),
-  )
-    .sort()
-    .slice(0, 100);
+  ).sort();
   return unique.length > 0 ? unique : undefined;
 }
 
 export function attachmentLibraryFilters(
   input: Pick<
     AttachmentLibraryListInput,
-    "projectId" | "kind" | "includeArchived" | "hiddenTags" | "query"
+    | "projectId"
+    | "projectIds"
+    | "kind"
+    | "includeArchived"
+    | "hiddenTags"
+    | "anyEnvironmentHiding"
+    | "excludeThreadIds"
+    | "visibleDelegatedThreadIds"
+    | "query"
   >,
 ): AttachmentLibraryListInput & { kind: AttachmentLibraryKind; includeArchived: boolean } {
   const query = input.query?.trim().slice(0, 200);
   const hiddenTags = normalizeAttachmentLibraryHiddenTags(input.hiddenTags);
+  const normalizedProjectIds: ReadonlyArray<ProjectId> | undefined =
+    input.projectIds !== undefined
+      ? (Array.from(new Set(input.projectIds)).sort() as ReadonlyArray<ProjectId>)
+      : undefined;
+  const excludeThreadIds = normalizeUniqueSortedIds<ThreadId>(input.excludeThreadIds);
+  const visibleDelegatedThreadIds = normalizeUniqueSortedIds<ThreadId>(
+    input.visibleDelegatedThreadIds,
+  );
   return {
     kind: input.kind ?? "all",
     includeArchived: input.includeArchived ?? true,
-    ...(input.projectId ? { projectId: input.projectId } : {}),
+    ...(normalizedProjectIds !== undefined
+      ? { projectIds: normalizedProjectIds }
+      : input.projectId
+        ? { projectId: input.projectId }
+        : {}),
     ...(hiddenTags ? { hiddenTags } : {}),
+    ...(input.anyEnvironmentHiding === true ? { anyEnvironmentHiding: true } : {}),
+    ...(excludeThreadIds ? { excludeThreadIds } : {}),
+    ...(visibleDelegatedThreadIds ? { visibleDelegatedThreadIds } : {}),
     ...(query ? { query } : {}),
   };
 }

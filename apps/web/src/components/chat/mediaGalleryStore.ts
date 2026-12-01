@@ -10,13 +10,15 @@ export interface MediaGalleryModalState {
   readonly open: boolean;
   readonly environmentId: EnvironmentId | null;
   readonly selectedEnvironmentId: EnvironmentId | null;
-  readonly initialProjectId: ProjectId | null;
+  readonly initialProjectIds: ReadonlyArray<ProjectId> | null;
+  readonly initialScope: "all" | "project" | null;
   readonly initialQuery: string;
   readonly initialKind: AttachmentLibraryKind;
 }
 
 export interface AttachmentInspectorFilters {
-  readonly projectId: ProjectId | null;
+  readonly projectId?: ProjectId | null;
+  readonly projectIds?: ReadonlyArray<ProjectId> | null;
   readonly includeArchived: boolean;
   readonly hiddenTags: ReadonlyArray<string> | null;
 }
@@ -38,7 +40,8 @@ const INITIAL_MEDIA_GALLERY_STATE: MediaGalleryStoreState = {
     open: false,
     environmentId: null,
     selectedEnvironmentId: null,
-    initialProjectId: null,
+    initialProjectIds: null,
+    initialScope: null,
     initialQuery: "",
     initialKind: "all",
   },
@@ -49,20 +52,37 @@ export const useMediaGalleryStore = create<MediaGalleryStoreState>(
   () => INITIAL_MEDIA_GALLERY_STATE,
 );
 
+function normalizeInitialProjectIds(input?: {
+  readonly initialProjectId?: ProjectId | null;
+  readonly initialProjectIds?: ReadonlyArray<ProjectId> | null;
+}): ReadonlyArray<ProjectId> | null {
+  if (input?.initialProjectIds && input.initialProjectIds.length > 0) {
+    return Array.from(new Set(input.initialProjectIds)).toSorted() as ReadonlyArray<ProjectId>;
+  }
+  if (input?.initialProjectId) {
+    return [input.initialProjectId];
+  }
+  return null;
+}
+
 export function openMediaGallery(input?: {
   readonly environmentId?: EnvironmentId | null;
   readonly initialProjectId?: ProjectId | null;
+  readonly initialProjectIds?: ReadonlyArray<ProjectId> | null;
+  readonly initialScope?: "all" | "project" | null;
   readonly initialQuery?: string;
   readonly initialKind?: AttachmentLibraryKind;
 }): void {
   const requestedEnvironmentId = input?.environmentId ?? null;
+  const initialProjectIds = normalizeInitialProjectIds(input);
   useMediaGalleryStore.setState((current) => ({
     ...current,
     galleryModal: {
       open: true,
       environmentId: requestedEnvironmentId,
       selectedEnvironmentId: requestedEnvironmentId,
-      initialProjectId: input?.initialProjectId ?? null,
+      initialProjectIds,
+      initialScope: initialProjectIds ? (input?.initialScope ?? null) : null,
       initialQuery: input?.initialQuery ?? "",
       initialKind: input?.initialKind ?? "all",
     },
@@ -86,7 +106,8 @@ export function closeMediaGallery(): void {
       open: false,
       environmentId: null,
       selectedEnvironmentId: null,
-      initialProjectId: null,
+      initialProjectIds: null,
+      initialScope: null,
       initialQuery: "",
       initialKind: "all",
     },

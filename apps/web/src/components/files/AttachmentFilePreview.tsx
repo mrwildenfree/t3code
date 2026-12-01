@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
 import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { canRenderAttachmentInlineDocument } from "@t3tools/client-runtime/state/attachment-library";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { readFilePreviewResponse } from "@t3tools/client-runtime/file-preview";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -120,18 +121,24 @@ export function AttachmentFilePreview(props: {
   const kind = filePreviewKind(props);
   const officeKind = officePreviewKind(props);
   const delimiter = filePreviewDelimiter(props);
+  const attachmentId =
+    props.asset && "attachmentId" in props.asset ? props.asset.attachmentId : undefined;
+  const canRenderInlineHtml =
+    kind === "html" &&
+    (attachmentId === undefined || canRenderAttachmentInlineDocument(attachmentId, "html"));
+  const canRenderInlinePdf =
+    kind === "pdf" &&
+    (attachmentId === undefined || canRenderAttachmentInlineDocument(attachmentId, "pdf"));
   const renderedMode =
     kind === "mermaid"
       ? "mermaid"
       : kind === "markdown"
         ? "markdown"
-        : kind === "html"
+        : canRenderInlineHtml
           ? "html"
           : delimiter
             ? "table"
             : null;
-  const attachmentId =
-    props.asset && "attachmentId" in props.asset ? props.asset.attachmentId : undefined;
   const gt = useGT();
   const sizeFormat = new Intl.NumberFormat(useFormattingLocale());
   const messages = useMessages();
@@ -208,7 +215,10 @@ export function AttachmentFilePreview(props: {
     (props.sizeBytes > FILE_TEXT_PREVIEW_MAX_BYTES ||
       (props.sizeBytes === 0 && (!resource || resource._tag === "attachment")));
   const needsText =
-    kind === "text" || kind === "markdown" || kind === "mermaid" || (kind === "html" && !rendered);
+    kind === "text" ||
+    kind === "markdown" ||
+    kind === "mermaid" ||
+    (kind === "html" && (!rendered || !canRenderInlineHtml));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the file's text from its URL or Blob stream and aborts the request on cleanup
   useEffect(() => {
     if (!needsText || streamsText || !url) return;
@@ -360,7 +370,7 @@ export function AttachmentFilePreview(props: {
         sizeBytes={props.sizeBytes}
       />
     </Suspense>
-  ) : kind === "pdf" || kind === "html" ? (
+  ) : (kind === "pdf" && canRenderInlinePdf) || (kind === "html" && canRenderInlineHtml) ? (
     <BrowserDocumentFrame
       src={url}
       title={props.name}

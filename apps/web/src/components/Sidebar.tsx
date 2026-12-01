@@ -1082,6 +1082,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [searchMediaDropdownOpen, setSearchMediaDropdownOpen] = useState(false);
+  const [searchMediaDropdownVisible, setSearchMediaDropdownVisible] = useState(false);
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
@@ -1618,6 +1619,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (dropdownVisible) {
         event.preventDefault();
         event.stopPropagation();
+      }
+      return;
+    }
+    if (!isSearchingThreads && event.key === "ArrowDown" && searchMediaDropdownOpen) {
+      const firstMediaControl =
+        document.querySelector<HTMLButtonElement>(
+          '[data-sidebar-search-media-dropdown="true"] button[data-sidebar-search-media-tile="true"]',
+        ) ??
+        document.querySelector<HTMLButtonElement>(
+          '[data-sidebar-search-media-dropdown="true"] button',
+        );
+      if (firstMediaControl) {
+        event.preventDefault();
+        firstMediaControl.focus();
       }
       return;
     }
@@ -3475,6 +3490,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               }}
               onSearchKeyDown={handleThreadSearchKeyDown}
               isSearching={isSearchingThreads}
+              mediaDropdownOpen={searchMediaDropdownVisible}
               searchResultCount={threadSearchResults.length}
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
@@ -3484,7 +3500,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               open={searchMediaDropdownOpen && !isSearchingThreads && !projectScopeMenuState.open}
               anchorRef={threadSearchHeaderRowRef}
               searchBoxRef={threadSearchBoxRef}
-              onDismiss={() => setSearchMediaDropdownOpen(false)}
+              searchInputRef={threadSearchInputRef}
+              onVisibleChange={setSearchMediaDropdownVisible}
+              onDismiss={(reason) => {
+                setSearchMediaDropdownOpen(false);
+                if (reason === "escape-key") {
+                  threadSearchInputRef.current?.focus();
+                }
+              }}
             />
           </SidebarGroup>
         }

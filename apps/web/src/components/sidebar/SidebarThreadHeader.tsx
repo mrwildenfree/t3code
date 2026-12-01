@@ -32,6 +32,7 @@ export interface SidebarThreadHeaderProps {
   onSearchBlur?: (event: ReactFocusEvent<HTMLInputElement>) => void;
   onSearchKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   isSearching: boolean;
+  mediaDropdownOpen?: boolean;
   searchResultCount: number;
   activeSearchResultIndex: number;
   onClearSearch: () => void;
@@ -55,6 +56,7 @@ export function SidebarThreadHeader({
   onSearchBlur,
   onSearchKeyDown,
   isSearching,
+  mediaDropdownOpen = false,
   searchResultCount,
   activeSearchResultIndex,
   onClearSearch,
@@ -88,8 +90,14 @@ export function SidebarThreadHeader({
           aria-label={gt("Search threads")}
           role="combobox"
           aria-autocomplete="list"
-          aria-expanded={resultsVisible}
-          aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
+          aria-expanded={resultsVisible || mediaDropdownOpen}
+          aria-controls={
+            resultsVisible
+              ? "sidebar-thread-search-results"
+              : mediaDropdownOpen
+                ? "sidebar-search-media-dropdown"
+                : undefined
+          }
           aria-activedescendant={
             activeResultExists
               ? `sidebar-thread-search-result-${activeSearchResultIndex}`

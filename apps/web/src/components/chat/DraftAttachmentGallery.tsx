@@ -5,7 +5,10 @@ import { useState } from "react";
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { AttachmentGalleryView } from "./AttachmentGalleryView";
+import {
+  AttachmentGalleryView,
+  type AttachmentGalleryViewHeaderState,
+} from "./AttachmentGalleryView";
 import { openMediaGallery } from "./mediaGalleryStore";
 
 export function DraftAttachmentGallery({
@@ -22,6 +25,11 @@ export function DraftAttachmentGallery({
   const gt = useGT();
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const [hasAnyUploads, setHasAnyUploads] = useState<boolean | null>(null);
+  const [draftFilters, setDraftFilters] = useState<AttachmentGalleryViewHeaderState>({
+    scope: "all",
+    kind: "all",
+    query: "",
+  });
 
   const handleHasAnyChange = (hasAny: boolean) => {
     setHasAnyUploads(hasAny);
@@ -51,6 +59,7 @@ export function DraftAttachmentGallery({
           projectId={projectId}
           variant="inline"
           scrollRoot={scrollRoot}
+          onFilterStateChange={setDraftFilters}
           onHasAnyUploadsChange={handleHasAnyChange}
           headerLeading={
             <h2 className="text-xs font-medium tracking-wide text-muted-foreground">
@@ -66,6 +75,9 @@ export function DraftAttachmentGallery({
                   openMediaGallery({
                     environmentId,
                     initialProjectId: projectId,
+                    initialScope: projectId !== null ? draftFilters.scope : "all",
+                    initialKind: draftFilters.kind,
+                    initialQuery: draftFilters.query,
                   })
                 }
               >

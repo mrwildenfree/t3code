@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
   applyAttachmentLibraryPage,
   attachmentLibraryFilters,
@@ -15,7 +14,6 @@ import { T, useGT, useMessages } from "gt-react";
 import { ImageIcon, RotateCcwIcon, SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { orchestrationEnvironment } from "../../state/orchestration";
-import { serverEnvironment } from "../../state/server";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
@@ -24,6 +22,7 @@ import { Skeleton } from "../ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { AttachmentGalleryCard } from "./AttachmentGalleryCard";
 import { openAttachmentInspector } from "./mediaGalleryStore";
+import { useAttachmentLibraryVisibility } from "./useAttachmentLibraryVisibility";
 
 interface PageState {
   readonly filterKey: string;
@@ -36,9 +35,17 @@ const DEFAULT_INLINE_LIMIT = 18;
 const DEFAULT_MODAL_LIMIT = 30;
 const SEARCH_DEBOUNCE_MS = 200;
 
+export interface AttachmentGalleryViewHeaderState {
+  readonly scope: "all" | "project";
+  readonly kind: AttachmentLibraryKind;
+  readonly query: string;
+}
+
 export function AttachmentGalleryView({
   environmentId,
   projectId = null,
+  projectIds = null,
+  initialScope = null,
   initialQuery = "",
   initialKind = "all",
   variant,
@@ -46,10 +53,13 @@ export function AttachmentGalleryView({
   pageSize,
   headerLeading,
   headerActions,
+  onFilterStateChange,
   onHasAnyUploadsChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId?: ProjectId | null;
+  readonly projectIds?: ReadonlyArray<ProjectId> | null;
+  readonly initialScope?: "all" | "project" | null;
   readonly initialQuery?: string;
   readonly initialKind?: AttachmentLibraryKind;
   readonly variant: "inline" | "modal";
@@ -57,6 +67,7 @@ export function AttachmentGalleryView({
   readonly pageSize?: number;
   readonly headerLeading?: ReactNode;
   readonly headerActions?: ReactNode;
+  readonly onFilterStateChange?: (state: AttachmentGalleryViewHeaderState) => void;
   readonly onHasAnyUploadsChange?: (hasAny: boolean) => void;
 }) {
   const gt = useGT();
@@ -66,12 +77,20 @@ export function AttachmentGalleryView({
     refresh: true,
   });
 
+  const scopedProjectIds: ReadonlyArray<ProjectId> | null =
+    projectIds && projectIds.length > 0
+      ? (Array.from(new Set(projectIds)).toSorted() as ReadonlyArray<ProjectId>)
+      : projectId !== null
+        ? [projectId]
+        : null;
+  const scopedProjectIdsKey = scopedProjectIds?.join(",") ?? "";
+
   const limit = pageSize ?? (variant === "inline" ? DEFAULT_INLINE_LIMIT : DEFAULT_MODAL_LIMIT);
   const [queryInput, setQueryInput] = useState(initialQuery);
   const [debouncedQuery, setDebouncedQuery] = useState(() => initialQuery.trim());
   const [kind, setKind] = useState<AttachmentLibraryKind>(initialKind);
   const [scope, setScope] = useState<"all" | "project">(() =>
-    variant === "modal" && projectId !== null ? "project" : "all",
+    scopedProjectIds !== null ? (initialScope ?? (variant === "modal" ? "project" : "all")) : "all",
   );
   const [includeArchived, setIncludeArchived] = useState(true);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -79,11 +98,14 @@ export function AttachmentGalleryView({
   // Sync default project scope when clearing project context.
   const [prevProjectContext, setPrevProjectContext] = useState<{
     readonly variant: "inline" | "modal";
-    readonly projectId: ProjectId | null;
-  }>({ variant, projectId });
-  if (prevProjectContext.variant !== variant || prevProjectContext.projectId !== projectId) {
-    setPrevProjectContext({ variant, projectId });
-    if (projectId === null && scope === "project") {
+    readonly scopedProjectIdsKey: string;
+  }>({ variant, scopedProjectIdsKey });
+  if (
+    prevProjectContext.variant !== variant ||
+    prevProjectContext.scopedProjectIdsKey !== scopedProjectIdsKey
+  ) {
+    setPrevProjectContext({ variant, scopedProjectIdsKey });
+    if (scopedProjectIds === null && scope === "project") {
       setScope("all");
     }
   }
@@ -99,15 +121,21 @@ export function AttachmentGalleryView({
     return () => window.clearTimeout(timer);
   }, [queryInput, debouncedQuery]);
 
-  const serverSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const hiddenTags = useAtomValue(serverEnvironment.hiddenThreadTagsAtom(environmentId));
-  const hiddenTagsReady = serverSettings !== null;
-  const hiddenTagsKey = hiddenTags === null ? "" : hiddenTags.join("\u0001");
+  const {
+    ready: hiddenTagsReady,
+    hiddenTags,
+    anyEnvironmentHiding,
+    excludeThreadIds,
+    visibleDelegatedThreadIds,
+    visibilityKey,
+  } = useAttachmentLibraryVisibility(environmentId);
 
-  const effectiveProjectId = scope === "project" && projectId !== null ? projectId : undefined;
+  const effectiveProjectIds = scope === "project" ? scopedProjectIds : null;
+  const effectiveProjectId =
+    effectiveProjectIds && effectiveProjectIds.length === 1 ? effectiveProjectIds[0]! : undefined;
   const isUnfiltered =
-    effectiveProjectId === undefined && kind === "all" && includeArchived && debouncedQuery === "";
-  const baseFilterKey = `${environmentId}\0${effectiveProjectId ?? ""}\0${kind}\0${includeArchived ? "1" : "0"}\0${hiddenTagsKey}\0${debouncedQuery}`;
+    effectiveProjectIds === null && kind === "all" && includeArchived && debouncedQuery === "";
+  const baseFilterKey = `${environmentId}\0${effectiveProjectIds?.join(",") ?? ""}\0${kind}\0${includeArchived ? "1" : "0"}\0${visibilityKey}\0${debouncedQuery}`;
   const [cursorRecovery, setCursorRecovery] = useState<{
     readonly baseFilterKey: string;
     readonly attempts: number;
@@ -129,15 +157,25 @@ export function AttachmentGalleryView({
     onHasAnyUploadsChange?.(hasAny);
   });
 
+  const activeFiltersPayload = () =>
+    attachmentLibraryFilters({
+      ...(effectiveProjectIds !== null
+        ? effectiveProjectIds.length === 1
+          ? { projectId: effectiveProjectIds[0]! }
+          : { projectIds: effectiveProjectIds }
+        : {}),
+      kind,
+      includeArchived,
+      ...(hiddenTags !== null ? { hiddenTags } : {}),
+      ...(anyEnvironmentHiding ? { anyEnvironmentHiding: true } : {}),
+      ...(excludeThreadIds.length > 0 ? { excludeThreadIds } : {}),
+      ...(visibleDelegatedThreadIds.length > 0 ? { visibleDelegatedThreadIds } : {}),
+      query: debouncedQuery,
+    });
+
   const loadInitialPage = useEffectEvent(
     (requestFilterKey: string, activationId: number, controller: AbortController) => {
-      const filters = attachmentLibraryFilters({
-        ...(effectiveProjectId !== undefined ? { projectId: effectiveProjectId } : {}),
-        kind,
-        includeArchived,
-        ...(hiddenTags !== null ? { hiddenTags } : {}),
-        query: debouncedQuery,
-      });
+      const filters = activeFiltersPayload();
 
       void listAttachments(
         {
@@ -215,13 +253,7 @@ export function AttachmentGalleryView({
     const requestBaseFilterKey = baseFilterKey;
     const requestFilterKey = filterKey;
     const expectedRevision = currentResult.revision;
-    const filters = attachmentLibraryFilters({
-      ...(effectiveProjectId !== undefined ? { projectId: effectiveProjectId } : {}),
-      kind,
-      includeArchived,
-      ...(hiddenTags !== null ? { hiddenTags } : {}),
-      query: debouncedQuery,
-    });
+    const filters = activeFiltersPayload();
 
     setPageState((current) =>
       current.filterKey === requestFilterKey && current.result?.nextCursor === nextCursor
@@ -354,10 +386,7 @@ export function AttachmentGalleryView({
   }, [hasMore, loadingInitial, loadingMore, currentError, scrollRoot]);
 
   const hasActiveFilters =
-    kind !== "all" ||
-    (scope === "project" && projectId !== null) ||
-    debouncedQuery !== "" ||
-    !includeArchived;
+    kind !== "all" || effectiveProjectIds !== null || debouncedQuery !== "" || !includeArchived;
 
   const resetFilters = () => {
     setQueryInput("");
@@ -365,6 +394,7 @@ export function AttachmentGalleryView({
     setKind("all");
     setScope("all");
     setIncludeArchived(true);
+    onFilterStateChange?.({ scope: "all", kind: "all", query: "" });
   };
 
   return (
@@ -393,7 +423,11 @@ export function AttachmentGalleryView({
               type="search"
               size="compact"
               value={queryInput}
-              onChange={(event) => setQueryInput(event.target.value)}
+              onChange={(event) => {
+                const nextQuery = event.target.value;
+                setQueryInput(nextQuery);
+                onFilterStateChange?.({ scope, kind, query: nextQuery.trim() });
+              }}
               placeholder={gt("Search uploads, prompts, threads…")}
               aria-label={gt("Search uploads")}
             />
@@ -406,6 +440,7 @@ export function AttachmentGalleryView({
                   onClick={() => {
                     setQueryInput("");
                     setDebouncedQuery("");
+                    onFilterStateChange?.({ scope, kind, query: "" });
                   }}
                 >
                   <XIcon />
@@ -426,7 +461,10 @@ export function AttachmentGalleryView({
                 entry === "audio" ||
                 entry === "files",
             );
-            if (selected) setKind(selected);
+            if (selected) {
+              setKind(selected);
+              onFilterStateChange?.({ scope, kind: selected, query: queryInput.trim() });
+            }
           }}
           aria-label={gt("Filter upload type")}
         >
@@ -447,19 +485,22 @@ export function AttachmentGalleryView({
           </ToggleGroupItem>
         </ToggleGroup>
 
-        {projectId !== null ? (
+        {scopedProjectIds !== null ? (
           <ToggleGroup
             value={[scope]}
             onValueChange={(values) => {
               const selected = values.find(
                 (entry): entry is "all" | "project" => entry === "all" || entry === "project",
               );
-              if (selected) setScope(selected);
+              if (selected) {
+                setScope(selected);
+                onFilterStateChange?.({ scope: selected, kind, query: queryInput.trim() });
+              }
             }}
             aria-label={gt("Filter project scope")}
           >
             <ToggleGroupItem value="project">
-              <T>This project</T>
+              {scopedProjectIds.length > 1 ? <T>Selected projects</T> : <T>This project</T>}
             </ToggleGroupItem>
             <ToggleGroupItem value="all">
               <T>All projects</T>
@@ -563,6 +604,7 @@ export function AttachmentGalleryView({
                     selectedIndex: index,
                     filters: {
                       projectId: effectiveProjectId ?? null,
+                      projectIds: effectiveProjectIds,
                       includeArchived,
                       hiddenTags,
                     },

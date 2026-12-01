@@ -1,7 +1,7 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
   attachmentLibraryFileLabel,
   attachmentLibraryMediaKind,
+  canRenderAttachmentInlineDocument,
 } from "@t3tools/client-runtime/state/attachment-library";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -34,7 +34,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
+import { resolveAssetUrl, useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
 import { isEditableFocused } from "../../lib/editableFocus";
 import { formatBytes } from "../../lib/formatBytes";
 import { useTheme } from "../../hooks/useTheme";
@@ -42,13 +42,11 @@ import { readPreparedConnection } from "../../state/session";
 import { assetEnvironment } from "../../state/assets";
 import { useProject } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
-import { serverEnvironment } from "../../state/server";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { AttachmentFilePreview } from "../files/AttachmentFilePreview";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { AttachmentImage } from "../media/AttachmentImage";
-import { downloadMedia } from "../media/mediaContent";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { RelativeTime } from "../RelativeTime";
@@ -57,7 +55,6 @@ import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Skeleton } from "../ui/skeleton";
 import { toastManager } from "../ui/toast";
-import { resolveFileAttachmentUrl } from "../ChatView.logic";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import {
@@ -69,6 +66,7 @@ import {
 } from "./mediaGalleryStore";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { requestThreadMessageJump } from "./threadMessageJumpStore";
+import { useAttachmentLibraryVisibility } from "./useAttachmentLibraryVisibility";
 
 const USAGES_PAGE_SIZE = 20;
 
@@ -78,6 +76,7 @@ interface UsagesFetchState {
   readonly result: AttachmentLibraryGetUsagesResult | null;
   readonly error: string | null;
   readonly loadMoreError: string | null;
+  readonly loadMoreCursorExpired: boolean;
 }
 
 function UsageMomentCard({
@@ -326,7 +325,12 @@ function AttachmentPreviewStage({
     );
   }
 
-  if (previewKind !== null && previewKind !== "unsupported") {
+  const canEmbedPreview =
+    previewKind !== null &&
+    previewKind !== "unsupported" &&
+    (previewKind !== "pdf" || canRenderAttachmentInlineDocument(item.attachmentId, "pdf"));
+
+  if (canEmbedPreview) {
     return (
       <div
         data-attachment-embedded-preview="true"
@@ -378,7 +382,7 @@ function handleInspectorStepKeyDown(
     active instanceof HTMLElement &&
     active.closest('[data-attachment-inspector="true"]') !== null &&
     active.closest(
-      'video, audio, iframe, [role="slider"], [role="tab"], [role="treeitem"], [role="gridcell"]',
+      'video, audio, iframe, [role="slider"], [role="tab"], [role="treeitem"], [role="gridcell"], [data-attachment-embedded-preview="true"] [role="region"]',
     ) !== null
   ) {
     return;
@@ -436,20 +440,30 @@ function AttachmentInspectorDialogContent({
     reportFailure: false,
     refresh: true,
   });
-  const liveHiddenTags = useAtomValue(serverEnvironment.hiddenThreadTagsAtom(environmentId));
-  const serverSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const effectiveHiddenTags = liveHiddenTags ?? filters?.hiddenTags ?? null;
-  const hiddenTagsReady = serverSettings !== null || filters?.hiddenTags !== undefined;
-  const hiddenTagsKey = effectiveHiddenTags === null ? "" : effectiveHiddenTags.join("\u0001");
+  const {
+    ready: hiddenTagsReady,
+    hiddenTags: effectiveHiddenTags,
+    anyEnvironmentHiding,
+    excludeThreadIds,
+    visibleDelegatedThreadIds,
+    visibilityKey,
+  } = useAttachmentLibraryVisibility(environmentId, filters?.hiddenTags);
+  const narrowingProjectIds =
+    filters?.projectIds && filters.projectIds.length > 0
+      ? filters.projectIds
+      : filters?.projectId
+        ? [filters.projectId]
+        : null;
   const hasNarrowingFilter =
-    filters !== undefined && (filters.projectId !== null || !filters.includeArchived);
+    filters !== undefined &&
+    ((narrowingProjectIds !== null && narrowingProjectIds.length > 0) || !filters.includeArchived);
   const [broadenedGroupKey, setBroadenedGroupKey] = useState<string | null>(null);
   const useAllEnvironmentUses = broadenedGroupKey === item.groupKey;
-  const activeProjectId =
-    hasNarrowingFilter && !useAllEnvironmentUses ? (filters?.projectId ?? null) : null;
+  const activeProjectIds =
+    hasNarrowingFilter && !useAllEnvironmentUses ? narrowingProjectIds : null;
   const activeIncludeArchived =
     hasNarrowingFilter && !useAllEnvironmentUses ? (filters?.includeArchived ?? true) : true;
-  const scopeKey = `${activeProjectId ?? ""}\0${activeIncludeArchived ? "1" : "0"}\0${hiddenTagsKey}`;
+  const scopeKey = `${activeProjectIds?.join(",") ?? ""}\0${activeIncludeArchived ? "1" : "0"}\0${visibilityKey}`;
 
   const [expandedImage, setExpandedImage] = useState<{
     readonly groupKey: string;
@@ -457,13 +471,25 @@ function AttachmentInspectorDialogContent({
   } | null>(null);
   const [downloadingGroupKey, setDownloadingGroupKey] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const usagesRequestKey = `${environmentId}\0${item.groupKey}\0${scopeKey}\0${hiddenTagsReady ? "1" : "0"}\0${reloadNonce}`;
+  const baseUsagesKey = `${environmentId}\0${item.groupKey}\0${scopeKey}`;
+  const usagesRequestKey = `${baseUsagesKey}\0${hiddenTagsReady ? "1" : "0"}\0${reloadNonce}`;
+  const [usagesCursorRecovery, setUsagesCursorRecovery] = useState<{
+    readonly baseKey: string;
+    readonly attempts: number;
+  }>({ baseKey: "", attempts: 0 });
+  const usagesRecoveryAttempts =
+    usagesCursorRecovery.baseKey === baseUsagesKey ? usagesCursorRecovery.attempts : 0;
+  const [settledVisibility, setSettledVisibility] = useState<{
+    readonly groupKey: string;
+    readonly visibilityKey: string;
+  } | null>(null);
   const [usagesState, setUsagesState] = useState<UsagesFetchState>({
     requestKey: "",
     activationId: 0,
     result: null,
     error: null,
     loadMoreError: null,
+    loadMoreCursorExpired: false,
   });
   const [loadingMoreState, setLoadingMoreState] = useState<{
     readonly requestKey: string;
@@ -472,16 +498,32 @@ function AttachmentInspectorDialogContent({
   const activationIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  const projectScopeInput = () =>
+    activeProjectIds !== null
+      ? activeProjectIds.length === 1
+        ? { projectId: activeProjectIds[0]! }
+        : { projectIds: activeProjectIds }
+      : {};
+
+  const visibilityInput = () => ({
+    ...(effectiveHiddenTags !== null ? { hiddenTags: effectiveHiddenTags } : {}),
+    ...(anyEnvironmentHiding ? { anyEnvironmentHiding: true } : {}),
+    ...(excludeThreadIds.length > 0 ? { excludeThreadIds } : {}),
+    ...(visibleDelegatedThreadIds.length > 0 ? { visibleDelegatedThreadIds } : {}),
+  });
+
   const loadUsagesForKey = useEffectEvent(
     (requestKey: string, activationId: number, controller: AbortController) => {
+      const requestGroupKey = item.groupKey;
+      const requestVisibilityKey = visibilityKey;
       void getAttachmentUsages(
         {
           environmentId,
           input: {
-            groupKey: item.groupKey,
-            ...(activeProjectId !== null ? { projectId: activeProjectId } : {}),
+            groupKey: requestGroupKey,
+            ...projectScopeInput(),
             includeArchived: activeIncludeArchived,
-            ...(effectiveHiddenTags !== null ? { hiddenTags: effectiveHiddenTags } : {}),
+            ...visibilityInput(),
             fallbackAttachmentId: item.attachmentId,
             limit: USAGES_PAGE_SIZE,
           },
@@ -497,15 +539,18 @@ function AttachmentInspectorDialogContent({
             result: null,
             error: thrownErrorMessage(failure, m) ?? gt("Could not load upload usages."),
             loadMoreError: null,
+            loadMoreCursorExpired: false,
           });
           return;
         }
+        setSettledVisibility({ groupKey: requestGroupKey, visibilityKey: requestVisibilityKey });
         setUsagesState({
           requestKey,
           activationId,
           result: result.value,
           error: null,
           loadMoreError: null,
+          loadMoreCursorExpired: false,
         });
       });
     },
@@ -541,40 +586,76 @@ function AttachmentInspectorDialogContent({
   const activeUsagesError = usagesState.requestKey === usagesRequestKey ? usagesState.error : null;
   const activeLoadMoreError =
     usagesState.requestKey === usagesRequestKey ? usagesState.loadMoreError : null;
+  const activeLoadMoreCursorExpired =
+    usagesState.requestKey === usagesRequestKey && usagesState.loadMoreCursorExpired;
   const loadingUsages = !hiddenTagsReady || usagesState.requestKey !== usagesRequestKey;
   const loadingMoreUsages =
     loadingMoreState !== null &&
     loadingMoreState.requestKey === usagesRequestKey &&
     loadingMoreState.activationId === usagesState.activationId;
+  const revalidatingAfterVisibilityChange =
+    loadingUsages &&
+    settledVisibility !== null &&
+    settledVisibility.groupKey === item.groupKey &&
+    settledVisibility.visibilityKey !== visibilityKey;
+  const retryingAfterError =
+    loadingUsages &&
+    usagesState.error !== null &&
+    usagesState.requestKey.startsWith(`${environmentId}\0${item.groupKey}\0`);
+  const previewBlocked =
+    activeUsagesError !== null ||
+    revalidatingAfterVisibilityChange ||
+    retryingAfterError ||
+    (!loadingUsages && activeUsagesResult !== null && activeUsagesResult.totalUsages === 0);
+
+  const matchedUsage =
+    activeUsagesResult?.usages.find((usage) => usage.attachmentId === item.attachmentId) ?? null;
+  const keepSelectedCardMedia =
+    activeUsagesResult !== null &&
+    (matchedUsage
+      ? matchedUsage.fileAvailable || !activeUsagesResult.fileAvailable
+      : item.fileAvailable && activeUsagesResult.representativeAttachmentId === item.attachmentId);
 
   const displayItem: AttachmentLibraryGroupItem =
     activeUsagesResult !== null
-      ? {
-          ...item,
-          groupKey: activeUsagesResult.groupKey,
-          attachmentId: activeUsagesResult.representativeAttachmentId,
-          attachmentType: activeUsagesResult.attachmentType,
-          isImage: activeUsagesResult.isImage,
-          name: activeUsagesResult.name,
-          mimeType: activeUsagesResult.mimeType,
-          sizeBytes: activeUsagesResult.sizeBytes,
-          fileAvailable: activeUsagesResult.fileAvailable,
-          dimensions: activeUsagesResult.dimensions,
-          usageCount: activeUsagesResult.totalUsages,
-          threadCount: activeUsagesResult.totalThreads,
-        }
+      ? keepSelectedCardMedia
+        ? {
+            ...item,
+            groupKey: activeUsagesResult.groupKey,
+            fileAvailable: matchedUsage
+              ? matchedUsage.fileAvailable
+              : activeUsagesResult.fileAvailable,
+            dimensions: activeUsagesResult.dimensions ?? item.dimensions,
+            usageCount: activeUsagesResult.totalUsages,
+            threadCount: activeUsagesResult.totalThreads,
+          }
+        : {
+            ...item,
+            groupKey: activeUsagesResult.groupKey,
+            attachmentId: activeUsagesResult.representativeAttachmentId,
+            attachmentType: activeUsagesResult.attachmentType,
+            isImage: activeUsagesResult.isImage,
+            name: activeUsagesResult.name,
+            mimeType: activeUsagesResult.mimeType,
+            sizeBytes: activeUsagesResult.sizeBytes,
+            fileAvailable: activeUsagesResult.fileAvailable,
+            dimensions: activeUsagesResult.dimensions,
+            usageCount: activeUsagesResult.totalUsages,
+            threadCount: activeUsagesResult.totalThreads,
+          }
       : item;
 
   const activeExpandedImage =
-    expandedImage?.groupKey === item.groupKey || expandedImage?.groupKey === displayItem.groupKey
+    !previewBlocked &&
+    (expandedImage?.groupKey === item.groupKey || expandedImage?.groupKey === displayItem.groupKey)
       ? expandedImage.preview
       : null;
   const downloading =
     downloadingGroupKey === item.groupKey || downloadingGroupKey === displayItem.groupKey;
 
   const inlineAssetState = useAssetUrlState(
-    displayItem.isImage && displayItem.fileAvailable ? environmentId : null,
-    displayItem.isImage && displayItem.fileAvailable
+    !previewBlocked && displayItem.isImage && displayItem.fileAvailable ? environmentId : null,
+    !previewBlocked && displayItem.isImage && displayItem.fileAvailable
       ? {
           _tag: "attachment",
           attachmentId: displayItem.attachmentId,
@@ -607,7 +688,7 @@ function AttachmentInspectorDialogContent({
     setLoadingMoreState({ requestKey: requestKeyAtSend, activationId: activationIdAtSend });
     setUsagesState((current) =>
       current.requestKey === requestKeyAtSend && current.activationId === activationIdAtSend
-        ? { ...current, loadMoreError: null }
+        ? { ...current, loadMoreError: null, loadMoreCursorExpired: false }
         : current,
     );
     void getAttachmentUsages(
@@ -615,9 +696,9 @@ function AttachmentInspectorDialogContent({
         environmentId,
         input: {
           groupKey: activeUsagesResult.groupKey,
-          ...(activeProjectId !== null ? { projectId: activeProjectId } : {}),
+          ...projectScopeInput(),
           includeArchived: activeIncludeArchived,
-          ...(effectiveHiddenTags !== null ? { hiddenTags: effectiveHiddenTags } : {}),
+          ...visibilityInput(),
           fallbackAttachmentId: activeUsagesResult.representativeAttachmentId,
           limit: USAGES_PAGE_SIZE,
           cursor: nextCursor,
@@ -637,6 +718,19 @@ function AttachmentInspectorDialogContent({
       );
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
+        const tag =
+          typeof failure === "object" && failure !== null && "_tag" in failure
+            ? failure._tag
+            : null;
+        const isExpired = tag === "AttachmentLibraryCursorExpiredError";
+        if (isExpired && usagesRecoveryAttempts < 1) {
+          setUsagesCursorRecovery({
+            baseKey: baseUsagesKey,
+            attempts: usagesRecoveryAttempts + 1,
+          });
+          setReloadNonce((count) => count + 1);
+          return;
+        }
         setUsagesState((current) =>
           current.requestKey === requestKeyAtSend &&
           current.activationId === activationIdAtSend &&
@@ -644,6 +738,7 @@ function AttachmentInspectorDialogContent({
             ? {
                 ...current,
                 loadMoreError: thrownErrorMessage(failure, m) ?? gt("Could not load more usages."),
+                loadMoreCursorExpired: isExpired,
               }
             : current,
         );
@@ -666,6 +761,7 @@ function AttachmentInspectorDialogContent({
             result: result.value,
             error: null,
             loadMoreError: null,
+            loadMoreCursorExpired: false,
           };
         }
         const merged = new Map(current.result.usages.map((usage) => [usage.occurrenceKey, usage]));
@@ -681,13 +777,14 @@ function AttachmentInspectorDialogContent({
           },
           error: null,
           loadMoreError: null,
+          loadMoreCursorExpired: false,
         };
       });
     });
   };
 
   const handleDownload = async () => {
-    if (!displayItem.fileAvailable || downloading) return;
+    if (previewBlocked || !displayItem.fileAvailable || downloading) return;
     const connection = readPreparedConnection(environmentId);
     if (!connection) {
       toastManager.add({ type: "error", title: gt("The environment is not connected.") });
@@ -697,38 +794,54 @@ function AttachmentInspectorDialogContent({
     const targetAttachmentId = displayItem.attachmentId;
     const targetName = displayItem.name;
     const targetMimeType = displayItem.mimeType;
-    const targetSizeBytes = displayItem.sizeBytes;
-    const isInlineMedia = attachmentLibraryMediaKind(displayItem) !== "file";
-    setDownloadingGroupKey(targetGroupKey);
-    try {
-      const url = await resolveFileAttachmentUrl({
-        attachment: {
-          type: "file",
-          id: targetAttachmentId,
-          name: targetName,
-          mimeType: targetMimeType,
-          sizeBytes: targetSizeBytes,
-        },
-        environmentId,
-        httpBaseUrl: connection.httpBaseUrl,
-        createAssetUrl,
-      });
-      if (isInlineMedia) {
-        await downloadMedia(url, targetName);
-      } else {
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = targetName;
-        anchor.click();
-      }
-      setDownloadingGroupKey((current) => (current === targetGroupKey ? null : current));
-    } catch (error) {
+    const failDownload = (description: string) => {
       setDownloadingGroupKey((current) => (current === targetGroupKey ? null : current));
       toastManager.add({
         type: "error",
         title: gt("Could not download {name}", { name: targetName }),
-        description: thrownErrorMessage(error, m) ?? gt("The attachment is unavailable."),
+        description,
       });
+    };
+    setDownloadingGroupKey(targetGroupKey);
+    const signed = await createAssetUrl({
+      environmentId,
+      input: {
+        resource: {
+          _tag: "attachment",
+          attachmentId: targetAttachmentId,
+          fileName: targetName,
+          mimeType: targetMimeType,
+          disposition: "attachment",
+        },
+      },
+    });
+    if (signed._tag === "Failure") {
+      const failure = squashAtomCommandFailure(signed);
+      failDownload(thrownErrorMessage(failure, m) ?? gt("The attachment is unavailable."));
+      return;
+    }
+    const url = resolveAssetUrl(connection.httpBaseUrl, signed.value.relativeUrl);
+    if (url === null) {
+      failDownload(gt("The environment returned an invalid attachment URL."));
+      return;
+    }
+    try {
+      const response = await fetch(url);
+      if (!response.ok) {
+        failDownload(gt("The file could not be loaded. Try again."));
+        return;
+      }
+      // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
+      const blob = await response.blob();
+      const downloadUrl = URL.createObjectURL(blob);
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
+      const anchor = document.createElement("a");
+      anchor.href = downloadUrl;
+      anchor.download = targetName;
+      anchor.click();
+      setDownloadingGroupKey((current) => (current === targetGroupKey ? null : current));
+    } catch (error) {
+      failDownload(thrownErrorMessage(error, m) ?? gt("The attachment is unavailable."));
     }
   };
 
@@ -792,14 +905,31 @@ function AttachmentInspectorDialogContent({
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 overflow-hidden md:grid-cols-[minmax(0,1.25fr)_minmax(20rem,1fr)]">
               <div className="flex min-h-0 flex-col gap-3">
                 <div className="flex h-[min(44dvh,22rem)] min-h-56 w-full flex-col overflow-hidden rounded-xl border border-border/70 bg-muted/25 md:h-[min(54dvh,29rem)]">
-                  <AttachmentPreviewStage
-                    key={`${displayItem.groupKey}:${displayItem.attachmentId}`}
-                    environmentId={environmentId}
-                    item={displayItem}
-                    onExpandImage={(preview) =>
-                      setExpandedImage({ groupKey: displayItem.groupKey, preview })
-                    }
-                  />
+                  {previewBlocked ? (
+                    <div
+                      data-attachment-preview-blocked="true"
+                      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-muted-foreground"
+                    >
+                      <ImageOffIcon className="size-8 opacity-70" />
+                      <p className="text-sm font-medium text-foreground">
+                        <T>This upload is no longer visible.</T>
+                      </p>
+                      {activeUsagesError ? (
+                        <p className="max-w-xs text-xs text-muted-foreground">
+                          {activeUsagesError}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <AttachmentPreviewStage
+                      key={`${displayItem.groupKey}:${displayItem.attachmentId}`}
+                      environmentId={environmentId}
+                      item={displayItem}
+                      onExpandImage={(preview) =>
+                        setExpandedImage({ groupKey: displayItem.groupKey, preview })
+                      }
+                    />
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -833,49 +963,51 @@ function AttachmentInspectorDialogContent({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    {displayItem.isImage && displayItem.fileAvailable && inlineImageUrl ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() =>
-                          setExpandedImage({
-                            groupKey: displayItem.groupKey,
-                            preview: {
-                              index: 0,
-                              images: [
-                                {
-                                  src: inlineImageUrl,
-                                  name: displayItem.name,
-                                  mimeType: displayItem.mimeType,
-                                },
-                              ],
-                            },
-                          })
-                        }
-                      >
-                        <Maximize2Icon aria-hidden="true" />
-                        <span>
-                          <T>Zoom</T>
-                        </span>
-                      </Button>
-                    ) : null}
-                    {displayItem.fileAvailable ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={downloading}
-                        onClick={() => {
-                          void handleDownload();
-                        }}
-                      >
-                        <DownloadIcon aria-hidden="true" />
-                        <span>
-                          <T>Download</T>
-                        </span>
-                      </Button>
-                    ) : null}
-                  </div>
+                  {!previewBlocked ? (
+                    <div className="flex items-center gap-1.5">
+                      {displayItem.isImage && displayItem.fileAvailable && inlineImageUrl ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() =>
+                            setExpandedImage({
+                              groupKey: displayItem.groupKey,
+                              preview: {
+                                index: 0,
+                                images: [
+                                  {
+                                    src: inlineImageUrl,
+                                    name: displayItem.name,
+                                    mimeType: displayItem.mimeType,
+                                  },
+                                ],
+                              },
+                            })
+                          }
+                        >
+                          <Maximize2Icon aria-hidden="true" />
+                          <span>
+                            <T>Zoom</T>
+                          </span>
+                        </Button>
+                      ) : null}
+                      {displayItem.fileAvailable ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={downloading}
+                          onClick={() => {
+                            void handleDownload();
+                          }}
+                        >
+                          <DownloadIcon aria-hidden="true" />
+                          <span>
+                            <T>Download</T>
+                          </span>
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
@@ -945,7 +1077,18 @@ function AttachmentInspectorDialogContent({
                       {activeLoadMoreError ? (
                         <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card/40 px-3 py-2 text-xs text-muted-foreground">
                           <span className="min-w-0 truncate">{activeLoadMoreError}</span>
-                          <Button size="xs" variant="outline" onClick={handleLoadMoreUsages}>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => {
+                              if (activeLoadMoreCursorExpired) {
+                                setUsagesCursorRecovery({ baseKey: baseUsagesKey, attempts: 0 });
+                                setReloadNonce((count) => count + 1);
+                              } else {
+                                handleLoadMoreUsages();
+                              }
+                            }}
+                          >
                             <T>Retry</T>
                           </Button>
                         </div>

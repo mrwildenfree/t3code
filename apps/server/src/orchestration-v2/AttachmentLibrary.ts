@@ -13,6 +13,9 @@ import {
   type AttachmentLibraryListInput,
   type AttachmentLibraryListResult,
   type AttachmentLibraryUsage,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -62,7 +65,7 @@ type Position = typeof Cursor.Type.position;
 const MAX_CONSISTENCY_ATTEMPTS = 4;
 const MAX_MATCH_CACHE_ENTRIES = 16;
 const MAX_COUNT_CACHE_ENTRIES = 32;
-const MAX_DIRECT_ANCHOR_CHARS = 1800;
+const MAX_CURSOR_CHARS = 2048;
 
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const encodeStrings = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -70,6 +73,17 @@ const scopeKey = (values: readonly unknown[]) =>
   NodeCrypto.createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const normalizedHiddenTags = (tags: ReadonlyArray<string> | undefined) =>
   tags ? Array.from(new Set(tags.map((tag) => tag.trim()).filter(Boolean))).toSorted() : [];
+const normalizedProjectScope = (input: {
+  readonly projectId?: ProjectId;
+  readonly projectIds?: ReadonlyArray<ProjectId>;
+}): ReadonlyArray<ProjectId> | null =>
+  input.projectIds !== undefined
+    ? (Array.from(new Set(input.projectIds)).toSorted() as ReadonlyArray<ProjectId>)
+    : input.projectId !== undefined
+      ? [input.projectId]
+      : null;
+const normalizedThreadScope = (ids: ReadonlyArray<ThreadId> | undefined): ReadonlyArray<ThreadId> =>
+  ids && ids.length > 0 ? (Array.from(new Set(ids)).toSorted() as ReadonlyArray<ThreadId>) : [];
 const encodeCursor = (scope: string, revision: number, position: Position) =>
   Buffer.from(JSON.stringify({ scope, revision, position })).toString("base64url");
 
@@ -118,13 +132,21 @@ function fileFields(row: GroupRow) {
 }
 
 function encodeUsageCursor(scope: string, revision: number, row: OccurrenceRow): string {
-  const tupleLen =
-    row.created_at.length + row.display_id.length + row.thread_id.length + row.message_id.length;
-  const position: Position =
-    tupleLen <= MAX_DIRECT_ANCHOR_CHARS
-      ? [row.created_at, row.display_id, row.thread_id, row.message_id, row.slot]
-      : [row.created_at, occurrenceKey(row)];
-  return encodeCursor(scope, revision, position);
+  const direct = encodeCursor(scope, revision, [
+    row.created_at,
+    row.display_id,
+    row.thread_id,
+    row.message_id,
+    row.slot,
+  ]);
+  return direct.length <= MAX_CURSOR_CHARS
+    ? direct
+    : encodeCursor(scope, revision, [row.created_at, occurrenceKey(row)]);
+}
+
+export interface AttachmentLibraryServerContext {
+  readonly localEnvironmentId?: EnvironmentId;
+  readonly serverHiddenTags?: ReadonlyArray<string>;
 }
 
 export class AttachmentLibrary extends Context.Service<
@@ -132,9 +154,11 @@ export class AttachmentLibrary extends Context.Service<
   {
     readonly list: (
       input: AttachmentLibraryListInput,
+      serverContext?: AttachmentLibraryServerContext,
     ) => Effect.Effect<AttachmentLibraryListResult, AttachmentLibraryError>;
     readonly getUsages: (
       input: AttachmentLibraryGetUsagesInput,
+      serverContext?: AttachmentLibraryServerContext,
     ) => Effect.Effect<AttachmentLibraryGetUsagesResult, AttachmentLibraryError>;
   }
 >()("t3/orchestration-v2/AttachmentLibrary") {}
@@ -272,19 +296,81 @@ const make = Effect.gen(function* () {
     return sql`group_key IN (SELECT value FROM json_each(${matchingKeysJson}))`;
   });
 
+  const buildFilterInput = (
+    input: Pick<
+      AttachmentLibraryListInput & AttachmentLibraryGetUsagesInput,
+      | "projectId"
+      | "projectIds"
+      | "includeArchived"
+      | "hiddenTags"
+      | "anyEnvironmentHiding"
+      | "excludeThreadIds"
+      | "visibleDelegatedThreadIds"
+    > & { readonly kind?: AttachmentLibraryListInput["kind"] },
+    serverContext?: AttachmentLibraryServerContext,
+  ): {
+    readonly filterInput: AttachmentLibraryFilterInput;
+    readonly projectScope: ReadonlyArray<ProjectId> | null;
+    readonly hiddenTags: ReadonlyArray<string>;
+    readonly anyEnvironmentHiding: boolean;
+    readonly excludeThreadIds: ReadonlyArray<ThreadId>;
+    readonly visibleDelegatedThreadIds: ReadonlyArray<ThreadId>;
+  } => {
+    const projectScope = normalizedProjectScope(input);
+    const hiddenTags = normalizedHiddenTags([
+      ...(input.hiddenTags ?? []),
+      ...(serverContext?.serverHiddenTags ?? []),
+    ]);
+    const anyEnvironmentHiding = input.anyEnvironmentHiding === true;
+    const excludeThreadIds = normalizedThreadScope(input.excludeThreadIds);
+    const visibleDelegatedThreadIds = normalizedThreadScope(input.visibleDelegatedThreadIds);
+    const filterInput: AttachmentLibraryFilterInput = {
+      ...(projectScope !== null ? { projectIds: projectScope } : {}),
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+      ...(input.includeArchived !== undefined ? { includeArchived: input.includeArchived } : {}),
+      hiddenTags,
+      ...(anyEnvironmentHiding ? { anyEnvironmentHiding: true } : {}),
+      ...(excludeThreadIds.length > 0 ? { excludeThreadIds } : {}),
+      ...(visibleDelegatedThreadIds.length > 0 ? { visibleDelegatedThreadIds } : {}),
+      ...(serverContext?.localEnvironmentId !== undefined
+        ? { localEnvironmentId: serverContext.localEnvironmentId }
+        : {}),
+    };
+    return {
+      filterInput,
+      projectScope,
+      hiddenTags,
+      anyEnvironmentHiding,
+      excludeThreadIds,
+      visibleDelegatedThreadIds,
+    };
+  };
+
   const listPage = Effect.fn("AttachmentLibrary.listPage")(function* (
     input: AttachmentLibraryListInput,
     revision: number,
+    serverContext?: AttachmentLibraryServerContext,
   ) {
     const limit = input.limit ?? 24;
     const query = input.query?.trim().toLowerCase() ?? "";
-    const hiddenTags = normalizedHiddenTags(input.hiddenTags);
+    const {
+      filterInput,
+      projectScope,
+      hiddenTags,
+      anyEnvironmentHiding,
+      excludeThreadIds,
+      visibleDelegatedThreadIds,
+    } = buildFilterInput(input, serverContext);
     const scope = scopeKey([
       "list",
-      input.projectId ?? null,
+      serverContext?.localEnvironmentId ?? null,
+      projectScope,
       input.kind ?? "all",
       input.includeArchived ?? true,
       hiddenTags,
+      anyEnvironmentHiding,
+      excludeThreadIds,
+      visibleDelegatedThreadIds,
       query,
     ]);
     const position = yield* readCursor("list", input.cursor, scope, revision);
@@ -292,12 +378,6 @@ const make = Effect.gen(function* () {
       return yield* new AttachmentLibraryInvalidCursorError({ operation: "list" });
     }
     const listPosition = position as readonly [string, string] | null;
-    const filterInput: AttachmentLibraryFilterInput = {
-      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
-      ...(input.kind !== undefined ? { kind: input.kind } : {}),
-      ...(input.includeArchived !== undefined ? { includeArchived: input.includeArchived } : {}),
-      hiddenTags,
-    };
     const visible = visibleOccurrences(sql, filterInput);
     const revScopeKey = `${revision}:${scope}`;
     const filter = query ? yield* matchingFilter(visible, query, revScopeKey) : sql`1`;
@@ -364,10 +444,10 @@ const make = Effect.gen(function* () {
   });
 
   const list = Effect.fn("AttachmentLibrary.list")(
-    function* (input: AttachmentLibraryListInput) {
+    function* (input: AttachmentLibraryListInput, serverContext?: AttachmentLibraryServerContext) {
       return yield* consistentPage(
         refreshLibrary(input.cursor !== undefined ? { onlyUncached: true } : undefined),
-        (revision) => listPage(input, revision),
+        (revision) => listPage(input, revision, serverContext),
       );
     },
     Effect.catchTags({
@@ -376,46 +456,49 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const filterInputForUsages = (
-    input: AttachmentLibraryGetUsagesInput,
-  ): AttachmentLibraryFilterInput => ({
-    ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
-    ...(input.includeArchived !== undefined ? { includeArchived: input.includeArchived } : {}),
-    hiddenTags: normalizedHiddenTags(input.hiddenTags),
-  });
-
   const resolveGroupRow = Effect.fn("AttachmentLibrary.resolveGroupRow")(function* (
     input: AttachmentLibraryGetUsagesInput,
     filterInput: AttachmentLibraryFilterInput,
   ) {
     const visible = visibleOccurrences(sql, filterInput);
     const [direct] = yield* sql<GroupRow>`${visible}
-      ${grouped(sql, sql`group_key = ${input.groupKey}`)} SELECT * FROM groups`;
+      ${grouped(sql, sql`group_key = ${input.groupKey}`, input.fallbackAttachmentId)} SELECT * FROM groups`;
     if (direct) return direct;
     if (!input.fallbackAttachmentId) return null;
     const [promoted] = yield* sql<{ group_key: string }>`${visible}
       SELECT group_key FROM eligible WHERE attachment_id = ${input.fallbackAttachmentId} LIMIT 1`;
     if (!promoted) return null;
     const [fallbackGroup] = yield* sql<GroupRow>`${visible}
-      ${grouped(sql, sql`group_key = ${promoted.group_key}`)} SELECT * FROM groups`;
+      ${grouped(sql, sql`group_key = ${promoted.group_key}`, input.fallbackAttachmentId)} SELECT * FROM groups`;
     return fallbackGroup ?? null;
   });
 
   const usagesPage = Effect.fn("AttachmentLibrary.usagesPage")(function* (
     input: AttachmentLibraryGetUsagesInput,
     revision: number,
+    serverContext?: AttachmentLibraryServerContext,
   ) {
-    const filterInput = filterInputForUsages(input);
-    const hiddenTags = normalizedHiddenTags(input.hiddenTags);
+    const {
+      filterInput,
+      projectScope,
+      hiddenTags,
+      anyEnvironmentHiding,
+      excludeThreadIds,
+      visibleDelegatedThreadIds,
+    } = buildFilterInput(input, serverContext);
     const group = yield* resolveGroupRow(input, filterInput);
     if (!group) return yield* new AttachmentLibraryGroupNotFoundError({ groupKey: input.groupKey });
     const resolvedGroupKey = group.group_key;
     const scope = scopeKey([
       "usages",
+      serverContext?.localEnvironmentId ?? null,
       resolvedGroupKey,
-      input.projectId ?? null,
+      projectScope,
       input.includeArchived ?? true,
       hiddenTags,
+      anyEnvironmentHiding,
+      excludeThreadIds,
+      visibleDelegatedThreadIds,
     ]);
     const position = yield* readCursor("usages", input.cursor, scope, revision);
     let anchorTuple: readonly [string, string, string, string, number] | null = null;
@@ -486,16 +569,20 @@ const make = Effect.gen(function* () {
 
   const loadDimensions = Effect.fn("AttachmentLibrary.loadDimensions")(function* (
     input: AttachmentLibraryGetUsagesInput,
+    serverContext?: AttachmentLibraryServerContext,
   ) {
     const group = yield* NodeSqliteClient.readOnly(
-      resolveGroupRow(input, filterInputForUsages(input)),
+      resolveGroupRow(input, buildFilterInput(input, serverContext).filterInput),
     );
     if (group?.available && group.is_image && group.width === null)
       yield* refresh(group.attachment_id, false, true);
   });
 
   const getUsages = Effect.fn("AttachmentLibrary.getUsages")(
-    function* (input: AttachmentLibraryGetUsagesInput) {
+    function* (
+      input: AttachmentLibraryGetUsagesInput,
+      serverContext?: AttachmentLibraryServerContext,
+    ) {
       return yield* consistentPage(
         refreshGroup({
           groupKey: input.groupKey,
@@ -503,8 +590,8 @@ const make = Effect.gen(function* () {
             ? { fallbackAttachmentId: input.fallbackAttachmentId }
             : {}),
         }),
-        (revision) => usagesPage(input, revision),
-        loadDimensions(input),
+        (revision) => usagesPage(input, revision, serverContext),
+        loadDimensions(input, serverContext),
       );
     },
     Effect.catchTags({

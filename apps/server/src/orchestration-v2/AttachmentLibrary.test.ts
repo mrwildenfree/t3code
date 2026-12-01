@@ -4,8 +4,10 @@ import {
   AttachmentLibraryGetUsagesResult,
   AttachmentLibraryListResult,
   AuthOrchestrationReadScope,
+  EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
+  ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
@@ -18,10 +20,15 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import { RPC_REQUIRED_SCOPES } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as AttachmentLibrary from "./AttachmentLibrary.ts";
+import {
+  FULL_REFRESH_TTL_MS,
+  makeIdentityResolverWithHooks,
+} from "./attachmentLibraryIdentities.ts";
 
 const encodePage = Schema.encodeSync(Schema.fromJsonString(AttachmentLibraryListResult));
 const isList = Schema.is(AttachmentLibraryListResult);
@@ -644,4 +651,263 @@ it.effect(
       ]);
       assert.deepStrictEqual([...images, ...video, ...audio, ...files].toSorted(), all);
     }).pipe(Effect.provide(fixture)),
+);
+
+it.effect(
+  "enforces cross-environment delegated visibility, >100 hidden tags, multi-project scope, MIME whitespace trim, filtered representatives, and <=2048 cursors",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, attachmentsDir, sql, library, project, thread, message, write } =
+        yield* setup;
+      const envA = EnvironmentId.make("env-a");
+      const envB = EnvironmentId.make("env-b");
+      const p1 = ProjectId.make("p1");
+      const p2 = ProjectId.make("p2");
+      const p3 = ProjectId.make("p3");
+      yield* project(p1, "Project One");
+      yield* project(p2, "Project Two");
+      yield* project(p3, "Project Three");
+
+      // Multi-project scoping
+      yield* thread("t-p1", p1);
+      yield* thread("t-p2", p2);
+      yield* thread("t-p3", p3);
+      yield* write("p1-att", "p1-bytes");
+      yield* write("p2-att", "p2-bytes");
+      yield* write("p3-att", "p3-bytes");
+      yield* message("m-p1", "t-p1", [file("p1-att", 8, "one.txt")]);
+      yield* message("m-p2", "t-p2", [file("p2-att", 8, "two.txt")]);
+      yield* message("m-p3", "t-p3", [file("p3-att", 8, "three.txt")]);
+
+      const scopedTwo = yield* library.list({ projectIds: [p1, p2] });
+      assert.deepStrictEqual(scopedTwo.items.map((entry) => entry.attachmentId).toSorted(), [
+        "p1-att",
+        "p2-att",
+      ]);
+      const scopedEmpty = yield* library.list({ projectIds: [] });
+      assert.strictEqual(scopedEmpty.items.length, 0);
+      assert.strictEqual(scopedEmpty.totalCount, 0);
+
+      // Cross-environment delegated visibility when local env-b has NO hidden tags itself
+      yield* thread("remote-delegated-hidden", p1, {
+        delegatedFrom: { environmentId: envA, threadId: "remote-parent-secret" },
+      });
+      yield* thread("remote-delegated-visible", p1, {
+        delegatedFrom: { environmentId: envA, threadId: "remote-parent-public" },
+      });
+      yield* thread("remote-delegated-archived", p1, {
+        delegatedFrom: { environmentId: envA, threadId: "remote-parent-public" },
+      });
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${at} WHERE thread_id='remote-delegated-archived'`;
+      yield* thread("local-parent", p1);
+      yield* thread("local-delegated", p1, {
+        delegatedFrom: { environmentId: envB, threadId: "local-parent" },
+      });
+      yield* write("rdh", "rdh-bytes");
+      yield* write("rdv", "rdv-bytes");
+      yield* write("rda", "rda-bytes");
+      yield* write("ld", "ld-bytes");
+      yield* message("m-rdh", "remote-delegated-hidden", [file("rdh", 9, "rdh.txt")]);
+      yield* message("m-rdv", "remote-delegated-visible", [file("rdv", 9, "rdv.txt")]);
+      yield* message("m-rda", "remote-delegated-archived", [file("rda", 9, "rda.txt")]);
+      yield* message("m-ld", "local-delegated", [file("ld", 8, "ld.txt")]);
+
+      const envBView = yield* library.list(
+        {
+          anyEnvironmentHiding: true,
+          visibleDelegatedThreadIds: [ThreadId.make("remote-delegated-visible")],
+          excludeThreadIds: [ThreadId.make("remote-delegated-hidden")],
+        },
+        { localEnvironmentId: envB, serverHiddenTags: [] },
+      );
+      const visibleIds = new Set(envBView.items.map((entry) => entry.attachmentId));
+      assert.isFalse(visibleIds.has("rdh"));
+      assert.isFalse(visibleIds.has("rda"));
+      assert.isTrue(visibleIds.has("rdv"));
+      assert.isTrue(visibleIds.has("ld"));
+
+      // If marked excluded, even an otherwise-visible delegated id stays hidden.
+      const excludedToo = yield* library.list(
+        {
+          anyEnvironmentHiding: true,
+          visibleDelegatedThreadIds: [ThreadId.make("remote-delegated-visible")],
+          excludeThreadIds: [ThreadId.make("remote-delegated-visible")],
+        },
+        { localEnvironmentId: envB, serverHiddenTags: [] },
+      );
+      assert.isFalse(excludedToo.items.some((entry) => entry.attachmentId === "rdv"));
+
+      // >100 hidden tags without silent truncation (client-passed and server-injected)
+      const manyTags = Array.from({ length: 120 }, (_, i) => `tag-${String(i).padStart(3, "0")}`);
+      yield* thread("t-tag120", p1, { tags: ["tag-119"] });
+      yield* write("tag120-att", "tag120-bytes");
+      yield* message("m-tag120", "t-tag120", [file("tag120-att", 12, "tag120.txt")]);
+      const clientTagsResult = yield* library.list({ hiddenTags: manyTags });
+      assert.isFalse(clientTagsResult.items.some((entry) => entry.attachmentId === "tag120-att"));
+      const serverTagsResult = yield* library.list(
+        {},
+        { localEnvironmentId: envB, serverHiddenTags: manyTags },
+      );
+      assert.isFalse(serverTagsResult.items.some((entry) => entry.attachmentId === "tag120-att"));
+
+      // Filtered representative preservation for duplicate content
+      const dupPayload = "shared-clip-and-notes-payload-v1";
+      yield* write("dup-mov", dupPayload);
+      yield* write("dup-bin", dupPayload);
+      yield* message(
+        "m-dup-mov",
+        "t-p1",
+        [file("dup-mov", dupPayload.length, "clip.mov", "video/quicktime")],
+        "Earlier clip",
+        null,
+        "user",
+        "2026-11-01T01:00:00.000Z",
+      );
+      yield* message(
+        "m-dup-bin",
+        "t-p1",
+        [file("dup-bin", dupPayload.length, "notes.bin", "application/octet-stream")],
+        "Later notes",
+        null,
+        "user",
+        "2026-11-02T01:00:00.000Z",
+      );
+      const videoList = yield* library.list({ kind: "video" });
+      const clipItem = videoList.items.find((entry) => entry.attachmentId === "dup-mov")!;
+      assert.isDefined(clipItem);
+      const keptRep = yield* library.getUsages({
+        groupKey: clipItem.groupKey,
+        fallbackAttachmentId: clipItem.attachmentId,
+      });
+      assert.strictEqual(keptRep.representativeAttachmentId, "dup-mov");
+      assert.strictEqual(keptRep.name, "clip.mov");
+      assert.strictEqual(keptRep.mimeType, "video/quicktime");
+
+      // When clip.mov is deleted from disk, getUsages falls back to available notes.bin.
+      yield* fs.remove(path.join(attachmentsDir, "dup-mov.bin"));
+      const fallenBack = yield* library.getUsages({
+        groupKey: clipItem.groupKey,
+        fallbackAttachmentId: clipItem.attachmentId,
+      });
+      assert.strictEqual(fallenBack.representativeAttachmentId, "dup-bin");
+      assert.strictEqual(fallenBack.name, "notes.bin");
+
+      // Long IDs slightly under raw 1800 still exceed 2048 base64url encoded and fall back cleanly.
+      const mediumThreadId = `t-cur-${"a".repeat(750)}`;
+      const mediumMsgId1 = `m-cur-1-${"b".repeat(750)}`;
+      const mediumMsgId2 = `m-cur-2-${"c".repeat(750)}`;
+      yield* thread(mediumThreadId, p1);
+      yield* write("longcur-att", "longcur-bytes");
+      yield* message(
+        mediumMsgId1,
+        mediumThreadId,
+        [file("longcur-att", 13, "longcur.txt")],
+        "First",
+        null,
+        "user",
+        "2026-11-05T00:00:02.000Z",
+      );
+      yield* message(
+        mediumMsgId2,
+        mediumThreadId,
+        [file("longcur-att", 13, "longcur.txt")],
+        "Second",
+        null,
+        "user",
+        "2026-11-05T00:00:01.000Z",
+      );
+      const longCursorPage1 = yield* library.getUsages({
+        groupKey: "id:longcur-att",
+        limit: 1,
+      });
+      assert.isNotNull(longCursorPage1.nextCursor);
+      assert.isAtMost(longCursorPage1.nextCursor!.length, 2048);
+      const longCursorPage2 = yield* library.getUsages({
+        groupKey: "id:longcur-att",
+        limit: 1,
+        cursor: longCursorPage1.nextCursor!,
+      });
+      assert.strictEqual(longCursorPage2.usages.length, 1);
+
+      // Whitespace-padded MIME trims tab/newline identically in SQL classification.
+      yield* write("mime-ts-tab", "mime-ts-tab-bytes");
+      yield* write("mime-aud-nl", "mime-aud-nl-bytes");
+      yield* message("m-mime-ws", "t-p1", [
+        file("mime-ts-tab", 17, "trimmed.ts", "video/mp2t\t; codecs=abc"),
+        file("mime-aud-nl", 17, "trimmed.mp3", " audio/mpeg\n; rate=44100 "),
+      ]);
+      const filesWs = yield* library.list({ kind: "files", limit: 50 });
+      const videoWs = yield* library.list({ kind: "video", limit: 50 });
+      const audioWs = yield* library.list({ kind: "audio", limit: 50 });
+      assert.isTrue(filesWs.items.some((entry) => entry.attachmentId === "mime-ts-tab"));
+      assert.isFalse(videoWs.items.some((entry) => entry.attachmentId === "mime-ts-tab"));
+      assert.isTrue(audioWs.items.some((entry) => entry.attachmentId === "mime-aud-nl"));
+    }).pipe(Effect.provide(fixture)),
+);
+
+it.effect(
+  "avoids redundant per-file disk stats while warm, invalidates on directory mutation, and expires after TTL",
+  () => {
+    const observedIds: string[] = [];
+    const warmLayer = SqlitePersistence.layerMemory.pipe(
+      Layer.provideMerge(ServerConfig.layerTest("/workspace", { prefix: "t3-attachment-warm-" })),
+      Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(TestClock.layer()),
+    );
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const resolver = yield* makeIdentityResolverWithHooks({
+        onObserveFile: (id) => {
+          observedIds.push(id);
+        },
+      });
+
+      yield* fs.writeFile(path.join(attachmentsDir, "warm-a.bin"), Buffer.from("warm-a"));
+      yield* fs.writeFile(path.join(attachmentsDir, "warm-b.bin"), Buffer.from("warm-b"));
+      yield* sql`INSERT INTO projection_projects
+        (project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES ('p','Proj','/work','[]',${at},${at})`;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json,fork_run_ids_json)
+        VALUES ('t','p','Thread','replay','full-access','default',${at},${at},'{}',NULL)`;
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+        VALUES ('m-warm','t',NULL,'user',0,${at},${at},${json({
+          text: "Warm test",
+          attachments: [file("warm-a", 6, "warm-a.bin"), file("warm-b", 6, "warm-b.bin")],
+        })})`;
+
+      // Cold refresh observes both files (including hash verification passes), then settles.
+      yield* resolver.refreshLibrary();
+      assert.deepStrictEqual([...new Set(observedIds)].toSorted(), ["warm-a", "warm-b"]);
+
+      // Warm repeated refreshes perform zero per-file observations.
+      observedIds.length = 0;
+      yield* resolver.refreshLibrary();
+      yield* resolver.refreshLibrary();
+      assert.strictEqual(observedIds.length, 0);
+
+      // Removing a file updates attachmentsDir stamp and immediately invalidates.
+      yield* fs.remove(path.join(attachmentsDir, "warm-b.bin"));
+      yield* resolver.refreshLibrary();
+      assert.isAbove(observedIds.length, 0);
+      const rowsAfterRemove = yield* sql<{ attachment_id: string; state: string }>`
+        SELECT attachment_id, state FROM orchestration_v2_attachment_identities ORDER BY attachment_id`;
+      assert.deepStrictEqual(rowsAfterRemove, [
+        { attachment_id: "warm-a", state: "verified" },
+        { attachment_id: "warm-b", state: "missing" },
+      ]);
+
+      // Warm again until TTL expires, then re-verifies on next call.
+      observedIds.length = 0;
+      yield* resolver.refreshLibrary();
+      assert.strictEqual(observedIds.length, 0);
+
+      yield* TestClock.adjust(FULL_REFRESH_TTL_MS);
+      yield* resolver.refreshLibrary();
+      assert.isAbove(observedIds.length, 0);
+    }).pipe(Effect.provide(warmLayer));
+  },
 );

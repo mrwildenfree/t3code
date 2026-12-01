@@ -1,12 +1,15 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   type AssetCreateUrlInput,
   type AttachmentLibraryGetUsagesInput,
   type AttachmentLibraryGroupItem,
   type AttachmentLibraryListInput,
   ChatAttachmentId,
+  EnvironmentId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
+  ProjectId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -26,6 +29,7 @@ import {
   closeMediaGallery,
   useMediaGalleryStore,
 } from "~/components/chat/mediaGalleryStore";
+import { resolveSidebarMediaScope } from "~/components/sidebar/SidebarSearchMedia";
 import * as primaryAuth from "~/environments/primary/auth";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
@@ -303,6 +307,8 @@ it("reveals recent uploads across all media types when sidebar Search is focused
 
   await expect.element(page.getByText("Recent uploads")).toBeVisible();
   expect(document.querySelector('[data-sidebar-search-media-dropdown="true"]')).not.toBeNull();
+  await expect.element(search).toHaveAttribute("aria-expanded", "true");
+  await expect.element(search).toHaveAttribute("aria-controls", "sidebar-search-media-dropdown");
   expect(recordedListInputs.some((entry) => entry.kind === "all" && entry.limit === 6)).toBe(true);
   await expect.element(page.getByRole("button", { name: /hero-banner\.png/ })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /demo-clip\.mov/ })).toBeVisible();
@@ -310,10 +316,30 @@ it("reveals recent uploads across all media types when sidebar Search is focused
   await expect.element(page.getByRole("button", { name: /handler\.ts/ })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /design-notes\.md/ })).toBeVisible();
 
+  // Keyboard handoff: ArrowDown enters media tile grid, ArrowRight steps across row, Escape returns to Search input.
+  await userEvent.keyboard("{ArrowDown}");
+  const firstTile = document.querySelector<HTMLButtonElement>(
+    '[data-sidebar-search-media-dropdown="true"] button[data-sidebar-search-media-tile="true"]',
+  )!;
+  await vi.waitFor(() => {
+    expect(document.activeElement).toBe(firstTile);
+  });
+  await userEvent.keyboard("{ArrowRight}");
+  const tiles = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      '[data-sidebar-search-media-dropdown="true"] button[data-sidebar-search-media-tile="true"]',
+    ),
+  );
+  await vi.waitFor(() => {
+    expect(document.activeElement).toBe(tiles[1]);
+  });
+
   await userEvent.keyboard("{Escape}");
   await vi.waitFor(() => {
     expect(document.querySelector('[data-sidebar-search-media-dropdown="true"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Search threads");
   });
+  await expect.element(search).toHaveAttribute("aria-expanded", "false");
   await expect.element(search).toHaveValue("");
 
   await userEvent.click(search);
@@ -479,4 +505,62 @@ it("shows matching uploads above thread search results without altering thread l
   await vi.waitFor(() => {
     expect(document.querySelector('[data-media-gallery-dialog="true"]')).toBeNull();
   });
+});
+
+it("resolves sidebar media scope accurately across multi-project and multi-environment selections", () => {
+  const envA = EnvironmentId.make("env-a");
+  const envB = EnvironmentId.make("env-b");
+  const p1 = ProjectId.make("proj-1");
+  const p2 = ProjectId.make("proj-2");
+  const serverConfigWithLibrary = {
+    environment: { capabilities: { attachmentLibrary: true } },
+  } as unknown as EnvironmentServerConfig;
+  const serverConfigWithoutLibrary = {
+    environment: { capabilities: { attachmentLibrary: false } },
+  } as unknown as EnvironmentServerConfig;
+
+  const environments = [
+    { environmentId: envA, serverConfig: serverConfigWithLibrary },
+    { environmentId: envB, serverConfig: serverConfigWithLibrary },
+  ];
+  const readableEnvironmentIds = new Set([envA, envB]);
+
+  expect(
+    resolveSidebarMediaScope({
+      environments,
+      readableEnvironmentIds,
+      primaryEnvironmentId: envA,
+      scopedProjectRefs: [
+        { environmentId: envA, projectId: p2 },
+        { environmentId: envA, projectId: p1 },
+      ],
+      activeEnvironmentId: envA,
+    }),
+  ).toEqual({ environmentId: envA, projectIds: [p1, p2] });
+
+  expect(
+    resolveSidebarMediaScope({
+      environments,
+      readableEnvironmentIds,
+      primaryEnvironmentId: envA,
+      scopedProjectRefs: [
+        { environmentId: envA, projectId: p1 },
+        { environmentId: envB, projectId: p2 },
+      ],
+      activeEnvironmentId: envA,
+    }),
+  ).toBeNull();
+
+  expect(
+    resolveSidebarMediaScope({
+      environments: [
+        { environmentId: envA, serverConfig: serverConfigWithLibrary },
+        { environmentId: envB, serverConfig: serverConfigWithoutLibrary },
+      ],
+      readableEnvironmentIds,
+      primaryEnvironmentId: envA,
+      scopedProjectRefs: [{ environmentId: envB, projectId: p2 }],
+      activeEnvironmentId: envA,
+    }),
+  ).toBeNull();
 });

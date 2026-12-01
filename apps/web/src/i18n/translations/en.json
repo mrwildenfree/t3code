@@ -1,4 +1,8 @@
 {
+  "3a434465a7e00376": "Inspect {name} from {thread} (unavailable)",
+  "f576c4b86ce5b9a7": "Selected projects",
+  "0d1fc69fbc2df5a3": "This upload is no longer visible.",
+  "4dec5df17e941fbe": "{name} ({threads, plural, one {{threads} thread} other {{threads} threads}}, unavailable)",
   "644942c3dcd95544": "Video",
   "56950906791bee5d": "Audio",
   "61e9182fc2feb404": "Download to open in another app.",

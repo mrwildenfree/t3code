@@ -2,8 +2,10 @@ import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
+  AssetAttachmentNotFoundError,
   type AssetCreateUrlInput,
   AttachmentLibraryCursorExpiredError,
+  AttachmentLibraryGroupNotFoundError,
   type AttachmentLibraryGetUsagesInput,
   type AttachmentLibraryGroupItem,
   type AttachmentLibraryListInput,
@@ -106,7 +108,7 @@ function pngResponse() {
   return new Response(bytes, { status: 200, headers: { "content-type": "image/png" } });
 }
 
-function wavResponse() {
+function wavBytes() {
   const numSamples = 800;
   const dataSize = numSamples * 2;
   const buf = new ArrayBuffer(44 + dataSize);
@@ -127,7 +129,18 @@ function wavResponse() {
   view.setUint16(34, 16, true);
   writeAscii(36, "data");
   view.setUint32(40, dataSize, true);
-  return new Response(buf, { status: 200, headers: { "content-type": "audio/wav" } });
+  return new Uint8Array(buf);
+}
+
+function wavResponse() {
+  return new Response(wavBytes(), { status: 200, headers: { "content-type": "audio/wav" } });
+}
+
+function wavDataUrl() {
+  const bytes = wavBytes();
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `data:audio/wav;base64,${btoa(binary)}`;
 }
 
 function galleryTestScope() {
@@ -685,6 +698,9 @@ describe("DraftAttachmentGallery & AttachmentInspectorDialog", () => {
     });
     using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, (payload: AssetCreateUrlInput) => {
       const id = payload.resource._tag === "attachment" ? payload.resource.attachmentId : "fake";
+      if (id === "att-m4a") {
+        return Effect.succeed({ relativeUrl: wavDataUrl(), expiresAt: 4_102_444_800_000 });
+      }
       return Effect.succeed({ relativeUrl: `/api/assets/${id}`, expiresAt: 4_102_444_800_000 });
     });
     using _listRpc = answerRpc(
@@ -790,22 +806,543 @@ describe("DraftAttachmentGallery & AttachmentInspectorDialog", () => {
 
     // 4. `.m4a` labeled `application/octet-stream` renders inline audio player (`InlineAudioPreview`).
     await userEvent.click(page.getByRole("button", { name: "Next upload" }));
-    await expect
-      .element(
-        page.getByRole("button", {
-          name: /^(?:Loading|Play|Audio unavailable\. Retry) memo\.m4a$/,
-        }),
-      )
-      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Play memo.m4a" })).toBeVisible();
     await vi.waitFor(() => {
       const audio = document.querySelector<HTMLAudioElement>(
         '[data-attachment-inspector="true"] audio[aria-label="memo.m4a"]',
       );
-      expect(audio).not.toBeNull();
+      expect(audio?.getAttribute("src")).toMatch(/^data:audio\/wav;base64,/);
     });
 
     // 5. Unsupported binary `.bin` renders clear download fallback.
     await userEvent.click(page.getByRole("button", { name: "Next upload" }));
     await expect.element(page.getByText("Download to open in another app.")).toBeVisible();
+  });
+
+  it("withdraws inspector preview on hidden error, preserves filtered card identity, uses blob attachment downloads, and guards extensionless PDF/HTML", async () => {
+    await using _cleanup = galleryTestScope();
+    await page.viewport(1280, 800);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const draftId = DraftId.make("draft-inspector-hardening");
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+
+    const items: ReadonlyArray<AttachmentLibraryGroupItem> = [
+      {
+        groupKey: "sha256:dupclip",
+        attachmentType: "file",
+        isImage: false,
+        name: "clip.mov",
+        mimeType: "video/quicktime",
+        sizeBytes: 2048,
+        fileAvailable: true,
+        dimensions: null,
+        attachmentId: ChatAttachmentId.make("t-1-00000000-0000-4000-8000-000000000001-mov"),
+        latestUsedAt: "2026-03-17T19:59:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 2,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "Clip thread",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Review clip",
+          threadId: ThreadId.make("thread-clip"),
+          messageId: MessageId.make("msg-clip"),
+        },
+      },
+      {
+        groupKey: "id:html-no-ext",
+        attachmentType: "file",
+        isImage: false,
+        name: "page-no-ext",
+        mimeType: "text/html",
+        sizeBytes: 128,
+        fileAvailable: true,
+        dimensions: null,
+        attachmentId: ChatAttachmentId.make("t-1-00000000-0000-4000-8000-000000000002-bin"),
+        latestUsedAt: "2026-03-17T19:58:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 1,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "HTML source thread",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Inspect extensionless HTML",
+          threadId: ThreadId.make("thread-html"),
+          messageId: MessageId.make("msg-html"),
+        },
+      },
+      {
+        groupKey: "id:pdf-no-ext",
+        attachmentType: "file",
+        isImage: false,
+        name: "report-no-ext",
+        mimeType: "application/pdf",
+        sizeBytes: 512,
+        fileAvailable: true,
+        dimensions: null,
+        attachmentId: ChatAttachmentId.make("t-1-00000000-0000-4000-8000-000000000003-bin"),
+        latestUsedAt: "2026-03-17T19:57:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 1,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "PDF thread",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Inspect extensionless PDF",
+          threadId: ThreadId.make("thread-pdf"),
+          messageId: MessageId.make("msg-pdf"),
+        },
+      },
+      {
+        groupKey: "id:hidden-now",
+        attachmentType: "image",
+        isImage: true,
+        name: "now-hidden.png",
+        mimeType: "image/png",
+        sizeBytes: 256,
+        fileAvailable: true,
+        dimensions: { width: 100, height: 100 },
+        attachmentId: ChatAttachmentId.make("t-1-00000000-0000-4000-8000-000000000004"),
+        latestUsedAt: "2026-03-17T19:56:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 1,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "Hidden thread",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Hidden now",
+          threadId: ThreadId.make("thread-hidden"),
+          messageId: MessageId.make("msg-hidden"),
+        },
+      },
+      {
+        groupKey: "id:missing-card",
+        attachmentType: "image",
+        isImage: true,
+        name: "missing-shot.png",
+        mimeType: "image/png",
+        sizeBytes: 256,
+        fileAvailable: false,
+        dimensions: null,
+        attachmentId: ChatAttachmentId.make("t-1-00000000-0000-4000-8000-000000000005"),
+        latestUsedAt: "2026-03-17T19:55:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 1,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "Missing thread",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Missing on disk",
+          threadId: ThreadId.make("thread-missing"),
+          messageId: MessageId.make("msg-missing"),
+        },
+      },
+    ];
+
+    const assetRequests: Array<AssetCreateUrlInput["resource"]> = [];
+    const downloadClicks: Array<{ readonly href: string; readonly download: string }> = [];
+    using _createObjUrl = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:inspector-download-test");
+    using _anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloadClicks.push({ href: this.href, download: this.download });
+      });
+
+    using _env = installFakeEnvironment([], {
+      acceptCommands: true,
+      attachmentLibrary: true,
+      onFetch: (url) => {
+        if (url.pathname.includes("000000000002")) {
+          return new Response("<html><body><p>source-only-html</p></body></html>", {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        return pngResponse();
+      },
+    });
+    using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, (payload: AssetCreateUrlInput) => {
+      assetRequests.push(payload.resource);
+      const id = payload.resource._tag === "attachment" ? payload.resource.attachmentId : "fake";
+      return Effect.succeed({ relativeUrl: `/api/assets/${id}`, expiresAt: 4_102_444_800_000 });
+    });
+    using _listRpc = answerRpc(ORCHESTRATION_V2_WS_METHODS.listAttachments, () =>
+      Effect.succeed({
+        items,
+        nextCursor: null,
+        totalCount: items.length,
+        revision: 1,
+      }),
+    );
+    using _usagesRpc = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.getAttachmentUsages,
+      (payload: AttachmentLibraryGetUsagesInput) => {
+        if (payload.groupKey === "id:hidden-now") {
+          return Effect.fail(
+            new AttachmentLibraryGroupNotFoundError({ groupKey: payload.groupKey }),
+          );
+        }
+        if (payload.groupKey === "sha256:dupclip") {
+          // Even if server/cache names another occurrence representative, clip.mov remains active.
+          return Effect.succeed({
+            groupKey: "sha256:dupclip",
+            attachmentType: "file",
+            isImage: false,
+            name: "notes.bin",
+            mimeType: "application/octet-stream",
+            sizeBytes: 2048,
+            fileAvailable: true,
+            dimensions: null,
+            representativeAttachmentId: ChatAttachmentId.make(
+              "t-1-00000000-0000-4000-8000-000000000099-bin",
+            ),
+            totalUsages: 2,
+            totalThreads: 1,
+            nextCursor: null,
+            usages: [
+              {
+                occurrenceKey: "occ-clip",
+                attachmentId: ChatAttachmentId.make("t-1-00000000-0000-4000-8000-000000000001-mov"),
+                attachmentName: "clip.mov",
+                mimeType: "video/quicktime",
+                sizeBytes: 2048,
+                fileAvailable: true,
+                projectId: PROJECT_ID,
+                projectTitle: "render",
+                threadTitle: "Clip thread",
+                threadArchived: false,
+                createdAt: AT,
+                promptSnippet: "Review clip",
+                displayThreadId: ThreadId.make("thread-clip"),
+                sourceThreadId: ThreadId.make("thread-clip"),
+                inherited: false,
+                threadBranch: null,
+                messageRole: "user",
+                createdBy: "user",
+                target: {
+                  kind: "message",
+                  messageId: MessageId.make("msg-clip"),
+                  attachmentId: ChatAttachmentId.make(
+                    "t-1-00000000-0000-4000-8000-000000000001-mov",
+                  ),
+                },
+                assistantReplySnippet: null,
+                runStatus: null,
+                editedFileCount: 0,
+                toolCallCount: 0,
+              },
+            ],
+          });
+        }
+        const matched = items.find((entry) => entry.groupKey === payload.groupKey)!;
+        return Effect.succeed({
+          groupKey: matched.groupKey,
+          attachmentType: matched.attachmentType,
+          isImage: matched.isImage,
+          name: matched.name,
+          mimeType: matched.mimeType,
+          sizeBytes: matched.sizeBytes,
+          fileAvailable: matched.fileAvailable,
+          dimensions: matched.dimensions,
+          representativeAttachmentId: matched.attachmentId,
+          totalUsages: matched.usageCount,
+          totalThreads: matched.threadCount,
+          nextCursor: null,
+          usages: [],
+        });
+      },
+    );
+
+    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    await router.load();
+    await using _screen = await render(<AppRoot router={router} />, { router: false });
+
+    // Unavailable card exposes "(unavailable)" in its accessible name.
+    await expect
+      .element(
+        page.getByRole("button", {
+          name: "Inspect missing-shot.png from Missing thread (unavailable)",
+        }),
+      )
+      .toBeVisible();
+
+    // 1. Opening duplicate-byte video card keeps clip.mov identity & video player.
+    await userEvent.click(page.getByRole("button", { name: "Inspect clip.mov from Clip thread" }));
+    await vi.waitFor(() => {
+      const video = document.querySelector<HTMLVideoElement>(
+        '[data-attachment-inspector="true"] video',
+      );
+      expect(video).not.toBeNull();
+      expect(video?.getAttribute("aria-label")).toBe("clip.mov");
+    });
+
+    // 2. Extensionless HTML (-bin) avoids <iframe> and shows source text + uses blob disposition download.
+    await userEvent.click(page.getByRole("button", { name: "Next upload" }));
+    await vi.waitFor(() => {
+      const diffHost = document.querySelector<HTMLElement>(
+        '[data-attachment-embedded-preview="true"] diffs-container',
+      );
+      expect(diffHost).not.toBeNull();
+      expect(diffHost?.shadowRoot?.textContent).toContain("source-only-html");
+    });
+    expect(document.querySelector('[data-attachment-inspector="true"] iframe')).toBeNull();
+
+    await userEvent.click(page.getByRole("button", { name: "Download", exact: true }));
+    await vi.waitFor(() => {
+      expect(downloadClicks).toHaveLength(1);
+    });
+    expect(downloadClicks[0]).toEqual({
+      href: "blob:inspector-download-test",
+      download: "page-no-ext",
+    });
+    expect(
+      assetRequests.some(
+        (res) =>
+          res._tag === "attachment" &&
+          res.attachmentId === "t-1-00000000-0000-4000-8000-000000000002-bin" &&
+          res.disposition === "attachment",
+      ),
+    ).toBe(true);
+
+    // 3. Extensionless PDF (-bin) avoids <iframe> and shows download fallback.
+    await userEvent.click(page.getByRole("button", { name: "Next upload" }));
+    await expect.element(page.getByText("Download to open in another app.")).toBeVisible();
+    expect(document.querySelector('[data-attachment-inspector="true"] iframe')).toBeNull();
+
+    // 4. Hidden/missing visibility error withdraws preview, Zoom, and Download.
+    await userEvent.click(page.getByRole("button", { name: "Next upload" }));
+    await expect.element(page.getByText("This upload is no longer visible.")).toBeVisible();
+    expect(document.querySelector('[data-attachment-preview-blocked="true"]')).not.toBeNull();
+    await expect
+      .element(page.getByRole("button", { name: "Download", exact: true }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Zoom", exact: true }))
+      .not.toBeInTheDocument();
+  });
+
+  it("recovers from expired inspector moments cursor, retries failed audio signing, and preserves draft View all filters", async () => {
+    await using _cleanup = galleryTestScope();
+    await page.viewport(1280, 800);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const draftId = DraftId.make("draft-recovery-and-view-all");
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+
+    const audioItem: AttachmentLibraryGroupItem = {
+      groupKey: "group-retry-audio",
+      attachmentType: "file",
+      isImage: false,
+      name: "demo.m4a",
+      mimeType: "audio/mp4",
+      sizeBytes: 1024,
+      fileAvailable: true,
+      dimensions: null,
+      attachmentId: ChatAttachmentId.make("att-retry-audio"),
+      latestUsedAt: "2026-03-17T19:59:00.000Z",
+      firstUsedAt: AT,
+      usageCount: 2,
+      threadCount: 1,
+      latestUsage: {
+        projectId: PROJECT_ID,
+        projectTitle: "render",
+        threadTitle: "Audio retry thread",
+        threadArchived: false,
+        createdAt: AT,
+        promptSnippet: "Listen to demo",
+        threadId: ThreadId.make("thread-audio-retry"),
+        messageId: MessageId.make("msg-audio-1"),
+      },
+    };
+
+    let audioSignAttempts = 0;
+    let allowAudioSign = false;
+    let expireCursorCount = 2;
+    const usageRequests: Array<AttachmentLibraryGetUsagesInput> = [];
+
+    using _env = installFakeEnvironment([], {
+      acceptCommands: true,
+      attachmentLibrary: true,
+      onFetch: (url) => (url.pathname.includes("att-retry-audio") ? wavResponse() : pngResponse()),
+    });
+    using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, (payload: AssetCreateUrlInput) => {
+      if (
+        payload.resource._tag === "attachment" &&
+        payload.resource.attachmentId === "att-retry-audio"
+      ) {
+        audioSignAttempts += 1;
+        if (!allowAudioSign) {
+          return Effect.fail(new AssetAttachmentNotFoundError({ resource: payload.resource }));
+        }
+      }
+      return Effect.succeed({
+        relativeUrl: wavDataUrl(),
+        expiresAt: 4_102_444_800_000,
+      });
+    });
+    using _listRpc = answerRpc(ORCHESTRATION_V2_WS_METHODS.listAttachments, () =>
+      Effect.succeed({
+        items: [audioItem],
+        nextCursor: null,
+        totalCount: 1,
+        revision: 1,
+      }),
+    );
+    using _usagesRpc = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.getAttachmentUsages,
+      (payload: AttachmentLibraryGetUsagesInput) =>
+        Effect.promise(() => Promise.resolve()).pipe(
+          Effect.andThen(() => {
+            usageRequests.push(payload);
+            if (payload.cursor && expireCursorCount > 0) {
+              expireCursorCount -= 1;
+              return Effect.fail(new AttachmentLibraryCursorExpiredError({ operation: "usages" }));
+            }
+            return Effect.succeed({
+              groupKey: audioItem.groupKey,
+              attachmentType: audioItem.attachmentType,
+              isImage: audioItem.isImage,
+              name: audioItem.name,
+              mimeType: audioItem.mimeType,
+              sizeBytes: audioItem.sizeBytes,
+              fileAvailable: audioItem.fileAvailable,
+              dimensions: audioItem.dimensions,
+              representativeAttachmentId: audioItem.attachmentId,
+              totalUsages: 2,
+              totalThreads: 1,
+              nextCursor: payload.cursor ? null : "expired-moments-cursor",
+              usages: [
+                {
+                  occurrenceKey: payload.cursor ? "occ-2" : "occ-1",
+                  attachmentId: audioItem.attachmentId,
+                  attachmentName: audioItem.name,
+                  mimeType: audioItem.mimeType,
+                  sizeBytes: audioItem.sizeBytes,
+                  fileAvailable: true,
+                  projectId: PROJECT_ID,
+                  projectTitle: "render",
+                  threadTitle: audioItem.latestUsage.threadTitle,
+                  threadArchived: false,
+                  createdAt: AT,
+                  promptSnippet: payload.cursor ? "Second moment" : "First moment",
+                  displayThreadId: audioItem.latestUsage.threadId,
+                  sourceThreadId: audioItem.latestUsage.threadId,
+                  inherited: false,
+                  threadBranch: null,
+                  messageRole: "user",
+                  createdBy: "user",
+                  target: {
+                    kind: "message",
+                    messageId: MessageId.make(payload.cursor ? "msg-audio-2" : "msg-audio-1"),
+                    attachmentId: audioItem.attachmentId,
+                  },
+                  assistantReplySnippet: null,
+                  runStatus: null,
+                  editedFileCount: 0,
+                  toolCallCount: 0,
+                },
+              ],
+            });
+          }),
+        ),
+    );
+
+    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    await router.load();
+    await using _screen = await render(<AppRoot router={router} />, { router: false });
+
+    await expect.element(page.getByText("demo.m4a")).toBeVisible();
+
+    // Preserves Video filter, This project scope, and search query through View all into the modal.
+    await userEvent.click(page.getByRole("button", { name: "Video", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: "This project", exact: true }));
+    await userEvent.fill(page.getByRole("searchbox", { name: "Search uploads" }), "demo");
+    await expect.element(page.getByRole("button", { name: "View all" })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "View all" }));
+    await vi.waitFor(() => {
+      const modalState = useMediaGalleryStore.getState().galleryModal;
+      expect(modalState.open).toBe(true);
+      expect(modalState.initialKind).toBe("video");
+      expect(modalState.initialScope).toBe("project");
+      expect(modalState.initialQuery).toBe("demo");
+    });
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => {
+      expect(useMediaGalleryStore.getState().galleryModal.open).toBe(false);
+    });
+
+    await userEvent.click(
+      page.getByRole("button", { name: "Inspect demo.m4a from Audio retry thread" }),
+    );
+
+    // 1. Audio signing failed first; Retry re-authorizes and loads <audio>.
+    await expect
+      .element(page.getByRole("button", { name: "Audio unavailable. Retry demo.m4a" }))
+      .toBeVisible();
+    const attemptsBeforeRetry = audioSignAttempts;
+    expect(attemptsBeforeRetry).toBeGreaterThanOrEqual(1);
+    allowAudioSign = true;
+    await userEvent.click(page.getByRole("button", { name: "Audio unavailable. Retry demo.m4a" }));
+    await expect.element(page.getByRole("button", { name: "Play demo.m4a" })).toBeVisible();
+    await vi.waitFor(() => {
+      const audio = document.querySelector<HTMLAudioElement>(
+        '[data-attachment-inspector="true"] audio[aria-label="demo.m4a"]',
+      );
+      expect(audio?.getAttribute("src")).toMatch(/^data:audio\/wav;base64,/);
+    });
+    expect(audioSignAttempts).toBeGreaterThan(attemptsBeforeRetry);
+
+    // 2. First expired cursor auto-reloads page 1; second expiry surfaces Retry that resets to page 1.
+    await expect.element(page.getByRole("button", { name: "Load more occurrences" })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Load more occurrences" }));
+    await vi.waitFor(() => {
+      expect(expireCursorCount).toBe(1);
+    });
+    await expect.element(page.getByRole("button", { name: "Load more occurrences" })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Load more occurrences" }));
+    const inspectorDialog = document.querySelector<HTMLElement>(
+      '[data-attachment-inspector="true"]',
+    )!;
+    await vi.waitFor(() => {
+      expect(expireCursorCount).toBe(0);
+      expect(inspectorDialog.textContent).toContain("Retry");
+    });
+    const retryCountBefore = usageRequests.length;
+    const retryButton = Array.from(inspectorDialog.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Retry",
+    )!;
+    await userEvent.click(retryButton);
+    await vi.waitFor(() => {
+      expect(usageRequests.length).toBeGreaterThan(retryCountBefore);
+      expect(usageRequests.at(-1)?.cursor).toBeUndefined();
+    });
   });
 });

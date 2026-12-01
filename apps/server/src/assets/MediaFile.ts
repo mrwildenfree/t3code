@@ -117,6 +117,30 @@ export const readMediaFileHeader = (filePath: string, file: OpenMediaFile, byteC
     catch: (cause) => new MediaFileReadError({ path: filePath, cause }),
   });
 
+export const readMediaFileBounded = Effect.fn("readMediaFileBounded")(function* (
+  filePath: string,
+  file: OpenMediaFile,
+  limit: number,
+) {
+  const info = yield* statMediaFile(filePath, file);
+  if (info.size > BigInt(limit)) return null;
+  const byteLength = Number(info.size);
+  if (byteLength === 0) return new Uint8Array(0);
+  return yield* Effect.tryPromise({
+    try: async () => {
+      const buffer = new Uint8Array(byteLength);
+      let total = 0;
+      while (total < byteLength) {
+        const { bytesRead } = await file.handle.read(buffer, total, byteLength - total, total);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+      }
+      return total === byteLength ? buffer : buffer.subarray(0, total);
+    },
+    catch: (cause) => new MediaFileReadError({ path: filePath, cause }),
+  });
+});
+
 export const statMediaFile = Effect.fn("statMediaFile")(function* (
   filePath: string,
   file: OpenMediaFile,

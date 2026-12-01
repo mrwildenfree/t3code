@@ -26,6 +26,7 @@ import {
   isWorkspaceVideoPreviewPath,
   WORKSPACE_BROWSER_PREVIEW_EXTENSIONS,
 } from "@t3tools/shared/filePreview";
+import { GENERIC_MIME_TYPES } from "@t3tools/shared/image";
 import {
   IMAGE_DIMENSIONS_HEADER_BYTES,
   readImageDimensions,
@@ -67,6 +68,7 @@ import { extractIcnsPng } from "./icns.ts";
 import {
   mediaFileRevision,
   openMediaFile,
+  readMediaFileBounded,
   readMediaFileHeader,
   realPathWithoutNativeResolver,
   type OpenMediaFile,
@@ -257,13 +259,16 @@ function decodeRelativePath(value: string): string | null {
   }
 }
 
+const MCP_APP_HTML_READ_LIMIT = MCP_APP_MAX_HTML_BYTES + 128 * 1024;
+
 export const readMcpAppHtml = Effect.fn("AssetAccess.readMcpAppHtml")(function* (filePath: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
   // Allow space for stored CSP tags, but bound reads if the attachment grows after minting.
-  const limit = MCP_APP_MAX_HTML_BYTES + 128 * 1024;
-  const chunks = yield* Stream.runCollect(fileSystem.stream(filePath, { bytesToRead: limit + 1 }));
+  const fileSystem = yield* FileSystem.FileSystem;
+  const chunks = yield* Stream.runCollect(
+    fileSystem.stream(filePath, { bytesToRead: MCP_APP_HTML_READ_LIMIT + 1 }),
+  );
   const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
-  if (size > limit) return null;
+  if (size > MCP_APP_HTML_READ_LIMIT) return null;
   const bytes = new Uint8Array(size);
   let position = 0;
   for (const chunk of chunks) {
@@ -271,6 +276,13 @@ export const readMcpAppHtml = Effect.fn("AssetAccess.readMcpAppHtml")(function* 
     position += chunk.byteLength;
   }
   return bytes;
+});
+
+export const readMcpAppHtmlFromFile = Effect.fn("AssetAccess.readMcpAppHtmlFromFile")(function* (
+  filePath: string,
+  file: OpenMediaFile,
+) {
+  return yield* readMediaFileBounded(filePath, file, MCP_APP_HTML_READ_LIMIT);
 });
 
 const readToolOutputImage = Effect.fn("AssetAccess.readToolOutputImage")(function* (input: {
@@ -779,8 +791,11 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       const inode = Option.getOrUndefined(attachmentStat.value.ino)?.toString();
       const extension = parseAttachmentFileExtension(attachmentResource.attachmentId);
       const isGenericFile = extension !== null;
-      const videoMimeType = attachmentResource.mimeType?.split(";", 1)[0]?.trim() ?? "";
-      const isVideo = INLINE_VIDEO_MIME_TYPE_PATTERN.test(videoMimeType);
+      const videoMimeType =
+        attachmentResource.mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      const isVideo =
+        !GENERIC_MIME_TYPES.has(videoMimeType) &&
+        INLINE_VIDEO_MIME_TYPE_PATTERN.test(videoMimeType);
       const inlinePreviewMimeType =
         attachmentResource.disposition === "inline" && extension !== null
           ? inlinePreviewMimeTypeForExtension(extension)
@@ -1058,26 +1073,34 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     });
     if (!attachmentPath) return null;
     const fileSystem = yield* FileSystem.FileSystem;
-    const info = yield* ProjectFaviconResolver.optionOnNotFound(
-      fileSystem.stat(attachmentPath),
-    ).pipe(
+    const path = yield* Path.Path;
+    // The attachments directory may be a symlink; openMediaFile refuses paths that are not canonical.
+    const attachmentsDir = yield* fileSystem
+      .realPath(config.attachmentsDir)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (attachmentsDir === null) return null;
+    const canonicalAttachmentPath = path.join(attachmentsDir, path.basename(attachmentPath));
+    const expectedIdentity =
+      claims.device !== undefined && claims.inode !== undefined
+        ? { device: claims.device, inode: claims.inode }
+        : undefined;
+    const file = yield* openMediaFile(canonicalAttachmentPath, expectedIdentity).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to inspect attachment asset.", {
           attachmentId: claims.attachmentId,
-          path: attachmentPath,
+          path: canonicalAttachmentPath,
           cause,
         }),
       ),
-      Effect.orElseSucceed(() => Option.none()),
+      Effect.orElseSucceed(() => null),
     );
-    return Option.isSome(info) &&
-      info.value.type === "File" &&
-      (claims.device === undefined || info.value.dev.toString() === claims.device) &&
-      (claims.inode === undefined ||
-        Option.getOrUndefined(info.value.ino)?.toString() === claims.inode)
+    return file &&
+      (claims.device === undefined || file.info.dev.toString() === claims.device) &&
+      (claims.inode === undefined || file.info.ino.toString() === claims.inode)
       ? ({
           kind: "file",
-          path: attachmentPath,
+          path: canonicalAttachmentPath,
+          file,
           ...(claims.download ? { download: true } : {}),
           ...(claims.fileName !== undefined ? { fileName: claims.fileName } : {}),
           ...(claims.mimeType !== undefined ? { mimeType: claims.mimeType } : {}),

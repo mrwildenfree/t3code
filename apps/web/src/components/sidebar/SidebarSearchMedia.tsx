@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   attachmentLibraryFilters,
@@ -15,14 +14,21 @@ import type {
 import { fileIconPathForMimeType } from "@t3tools/shared/mediaPreview";
 import { T, useGT } from "gt-react";
 import { FilmIcon, ImageIcon, Volume2Icon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from "react";
 import { useAssetUrlState } from "~/assets/assetUrls";
 import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
 import { orchestrationEnvironment } from "~/state/orchestration";
-import { serverEnvironment } from "~/state/server";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 import { openAttachmentInspector, openMediaGallery } from "../chat/mediaGalleryStore";
+import { useAttachmentLibraryVisibility } from "../chat/useAttachmentLibraryVisibility";
 import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { Popover, PopoverPopup } from "../ui/popover";
@@ -34,7 +40,7 @@ const SIDEBAR_MEDIA_SEARCH_DEBOUNCE_MS = 150;
 
 export interface SidebarMediaScope {
   readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId | null;
+  readonly projectIds: ReadonlyArray<ProjectId> | null;
 }
 
 export function resolveSidebarMediaScope(input: {
@@ -56,31 +62,17 @@ export function resolveSidebarMediaScope(input: {
 
   const eligibleIds = new Set(eligibleEnvironments.map((env) => env.environmentId));
 
-  if (input.scopedProjectRefs.length === 1) {
-    const [singleRef] = input.scopedProjectRefs;
-    if (!singleRef || !eligibleIds.has(singleRef.environmentId)) {
+  if (input.scopedProjectRefs.length >= 1) {
+    const scopedEnvIds = new Set(input.scopedProjectRefs.map((ref) => ref.environmentId));
+    if (scopedEnvIds.size !== 1) return null;
+    const environmentId = scopedEnvIds.values().next().value;
+    if (!environmentId || !eligibleIds.has(environmentId)) {
       return null;
     }
-    return {
-      environmentId: singleRef.environmentId,
-      projectId: singleRef.projectId,
-    };
-  }
-
-  if (input.scopedProjectRefs.length > 1) {
-    const scopedEligibleIds = new Set(
-      input.scopedProjectRefs
-        .map((ref) => ref.environmentId)
-        .filter((envId) => eligibleIds.has(envId)),
-    );
-    if (scopedEligibleIds.size === 0) return null;
-    const environmentId =
-      input.activeEnvironmentId && scopedEligibleIds.has(input.activeEnvironmentId)
-        ? input.activeEnvironmentId
-        : input.primaryEnvironmentId && scopedEligibleIds.has(input.primaryEnvironmentId)
-          ? input.primaryEnvironmentId
-          : (scopedEligibleIds.values().next().value ?? null);
-    return environmentId ? { environmentId, projectId: null } : null;
+    const projectIds = Array.from(
+      new Set(input.scopedProjectRefs.map((ref) => ref.projectId)),
+    ).toSorted() as ReadonlyArray<ProjectId>;
+    return projectIds.length > 0 ? { environmentId, projectIds } : null;
   }
 
   const environmentId =
@@ -90,7 +82,7 @@ export function resolveSidebarMediaScope(input: {
         ? input.primaryEnvironmentId
         : eligibleEnvironments[0]!.environmentId;
 
-  return { environmentId, projectId: null };
+  return { environmentId, projectIds: null };
 }
 
 interface SidebarMediaFetchState {
@@ -100,7 +92,7 @@ interface SidebarMediaFetchState {
 
 function useSidebarSearchAttachments(input: {
   readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId | null;
+  readonly projectIds: ReadonlyArray<ProjectId> | null;
   readonly kind: AttachmentLibraryKind;
   readonly query: string;
   readonly enabled: boolean;
@@ -111,12 +103,16 @@ function useSidebarSearchAttachments(input: {
     refresh: true,
   });
 
-  const serverSettings = useAtomValue(serverEnvironment.settingsValueAtom(input.environmentId));
-  const hiddenTags = useAtomValue(serverEnvironment.hiddenThreadTagsAtom(input.environmentId));
-  const hiddenTagsReady = serverSettings !== null;
-  const hiddenTagsKey = hiddenTags === null ? "" : hiddenTags.join("\u0001");
+  const {
+    ready: hiddenTagsReady,
+    hiddenTags,
+    anyEnvironmentHiding,
+    excludeThreadIds,
+    visibleDelegatedThreadIds,
+    visibilityKey,
+  } = useAttachmentLibraryVisibility(input.environmentId);
 
-  const filterKey = `${input.environmentId}\0${input.projectId ?? ""}\0${input.kind}\0${hiddenTagsKey}\0${input.query}`;
+  const filterKey = `${input.environmentId}\0${input.projectIds?.join(",") ?? ""}\0${input.kind}\0${visibilityKey}\0${input.query}`;
   const [state, setState] = useState<SidebarMediaFetchState>({
     filterKey: "",
     result: null,
@@ -128,10 +124,17 @@ function useSidebarSearchAttachments(input: {
   const fetchAttachments = useEffectEvent(
     (requestFilterKey: string, activationId: number, controller: AbortController) => {
       const filters = attachmentLibraryFilters({
-        ...(input.projectId !== null ? { projectId: input.projectId } : {}),
+        ...(input.projectIds !== null
+          ? input.projectIds.length === 1
+            ? { projectId: input.projectIds[0]! }
+            : { projectIds: input.projectIds }
+          : {}),
         kind: input.kind,
         includeArchived: true,
         ...(hiddenTags !== null ? { hiddenTags } : {}),
+        ...(anyEnvironmentHiding ? { anyEnvironmentHiding: true } : {}),
+        ...(excludeThreadIds.length > 0 ? { excludeThreadIds } : {}),
+        ...(visibleDelegatedThreadIds.length > 0 ? { visibleDelegatedThreadIds } : {}),
         query: input.query,
       });
 
@@ -224,13 +227,18 @@ function SidebarSearchMediaTile({
   const isVideo = mediaKind === "video";
   const isAudio = mediaKind === "audio";
 
-  const ariaLabel = gt(
-    "{name} ({threads, plural, one {{threads} thread} other {{threads} threads}})",
-    {
-      name: item.name,
-      threads: item.threadCount,
-    },
-  );
+  const ariaLabel = item.fileAvailable
+    ? gt("{name} ({threads, plural, one {{threads} thread} other {{threads} threads}})", {
+        name: item.name,
+        threads: item.threadCount,
+      })
+    : gt(
+        "{name} ({threads, plural, one {{threads} thread} other {{threads} threads}}, unavailable)",
+        {
+          name: item.name,
+          threads: item.threadCount,
+        },
+      );
 
   return (
     <SharedTooltipTrigger
@@ -238,6 +246,7 @@ function SidebarSearchMediaTile({
       render={
         <button
           type="button"
+          data-sidebar-search-media-tile="true"
           aria-label={ariaLabel}
           onClick={onSelect}
           className={cn(
@@ -304,12 +313,16 @@ export function SidebarSearchMediaDropdown({
   open,
   anchorRef,
   searchBoxRef,
+  searchInputRef,
+  onVisibleChange,
   onDismiss,
 }: {
   readonly mediaScope: SidebarMediaScope | null;
   readonly open: boolean;
   readonly anchorRef: RefObject<HTMLElement | null>;
   readonly searchBoxRef: RefObject<HTMLElement | null>;
+  readonly searchInputRef: RefObject<HTMLInputElement | null>;
+  readonly onVisibleChange?: (visible: boolean) => void;
   readonly onDismiss: (reason?: "escape-key" | "action" | "dismiss") => void;
 }) {
   const gt = useGT();
@@ -320,12 +333,14 @@ export function SidebarSearchMediaDropdown({
   return (
     <SidebarSearchMediaDropdownContent
       environmentId={mediaScope.environmentId}
-      projectId={mediaScope.projectId}
+      projectIds={mediaScope.projectIds}
       open={open}
       anchorRef={anchorRef}
       searchBoxRef={searchBoxRef}
+      searchInputRef={searchInputRef}
       popupRef={popupRef}
       gt={gt}
+      onVisibleChange={onVisibleChange}
       onDismiss={onDismiss}
     />
   );
@@ -333,26 +348,30 @@ export function SidebarSearchMediaDropdown({
 
 function SidebarSearchMediaDropdownContent({
   environmentId,
-  projectId,
+  projectIds,
   open,
   anchorRef,
   searchBoxRef,
+  searchInputRef,
   popupRef,
   gt,
+  onVisibleChange,
   onDismiss,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId | null;
+  readonly projectIds: ReadonlyArray<ProjectId> | null;
   readonly open: boolean;
   readonly anchorRef: RefObject<HTMLElement | null>;
   readonly searchBoxRef: RefObject<HTMLElement | null>;
+  readonly searchInputRef: RefObject<HTMLInputElement | null>;
   readonly popupRef: RefObject<HTMLDivElement | null>;
   readonly gt: ReturnType<typeof useGT>;
+  readonly onVisibleChange?: ((visible: boolean) => void) | undefined;
   readonly onDismiss: (reason?: "escape-key" | "action" | "dismiss") => void;
 }) {
   const { result, hiddenTags } = useSidebarSearchAttachments({
     environmentId,
-    projectId,
+    projectIds,
     kind: "all",
     query: "",
     enabled: open,
@@ -361,6 +380,15 @@ function SidebarSearchMediaDropdownContent({
 
   const items = result?.items ?? [];
   const popoverOpen = open && items.length > 0;
+  const reportVisibleChange = useEffectEvent((visible: boolean) => {
+    onVisibleChange?.(visible);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs computed media popover visibility to the sidebar search combobox aria-expanded attribute
+  useEffect(() => {
+    reportVisibleChange(popoverOpen);
+    return () => reportVisibleChange(false);
+  }, [popoverOpen]);
 
   const handleSelectIndex = (selectedIndex: number) => {
     onDismiss("action");
@@ -369,7 +397,8 @@ function SidebarSearchMediaDropdownContent({
       items,
       selectedIndex,
       filters: {
-        projectId,
+        projectId: projectIds?.length === 1 ? projectIds[0]! : null,
+        projectIds,
         includeArchived: true,
         hiddenTags,
       },
@@ -380,9 +409,75 @@ function SidebarSearchMediaDropdownContent({
     onDismiss("action");
     openMediaGallery({
       environmentId,
-      initialProjectId: projectId,
+      initialProjectIds: projectIds,
+      initialScope: projectIds ? "project" : "all",
       initialKind: "all",
     });
+  };
+
+  const handlePopupKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onDismiss("escape-key");
+      searchInputRef.current?.focus();
+      return;
+    }
+    const container = popupRef.current;
+    if (!container) return;
+    const tiles = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        'button[data-sidebar-search-media-tile="true"]',
+      ),
+    );
+    const viewAllButton = container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-search-media-view-all="true"]',
+    );
+    const active = document.activeElement;
+    if (active === viewAllButton) {
+      if (event.key === "ArrowDown" && tiles[0]) {
+        event.preventDefault();
+        tiles[0].focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (event.key === "ArrowLeft" && tiles.length > 0) {
+        event.preventDefault();
+        tiles[tiles.length - 1]!.focus();
+      }
+      return;
+    }
+    const index = active instanceof HTMLButtonElement ? tiles.indexOf(active) : -1;
+    if (index === -1) return;
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (index + 1 < tiles.length) {
+        tiles[index + 1]!.focus();
+      } else {
+        viewAllButton?.focus();
+      }
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (index > 0) {
+        tiles[index - 1]!.focus();
+      } else {
+        searchInputRef.current?.focus();
+      }
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (index + 3 < tiles.length) {
+        tiles[index + 3]!.focus();
+      } else if (viewAllButton) {
+        viewAllButton.focus();
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (index >= 3) {
+        tiles[index - 3]!.focus();
+      } else {
+        searchInputRef.current?.focus();
+      }
+    }
   };
 
   return (
@@ -409,6 +504,7 @@ function SidebarSearchMediaDropdownContent({
     >
       <PopoverPopup
         ref={popupRef}
+        id="sidebar-search-media-dropdown"
         anchor={anchorRef}
         side="bottom"
         align="start"
@@ -418,6 +514,7 @@ function SidebarSearchMediaDropdownContent({
         finalFocus={false}
         aria-label={gt("Recent uploads")}
         data-sidebar-search-media-dropdown="true"
+        onKeyDown={handlePopupKeyDown}
         className="w-(--anchor-width) min-w-58 max-w-80 overflow-hidden"
       >
         <div className="flex flex-col gap-2 p-2.5">
@@ -432,6 +529,7 @@ function SidebarSearchMediaDropdownContent({
             </div>
             <button
               type="button"
+              data-sidebar-search-media-view-all="true"
               onClick={handleViewAll}
               className="rounded px-1 -mr-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             >
@@ -467,7 +565,7 @@ export function SidebarSearchMediaResults({
   return (
     <SidebarSearchMediaResultsContent
       environmentId={mediaScope.environmentId}
-      projectId={mediaScope.projectId}
+      projectIds={mediaScope.projectIds}
       query={trimmedQuery}
     />
   );
@@ -475,11 +573,11 @@ export function SidebarSearchMediaResults({
 
 function SidebarSearchMediaResultsContent({
   environmentId,
-  projectId,
+  projectIds,
   query,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId | null;
+  readonly projectIds: ReadonlyArray<ProjectId> | null;
   readonly query: string;
 }) {
   const gt = useGT();
@@ -496,7 +594,7 @@ function SidebarSearchMediaResultsContent({
 
   const { result, hiddenTags } = useSidebarSearchAttachments({
     environmentId,
-    projectId,
+    projectIds,
     kind: "all",
     query: debouncedQuery,
     enabled: debouncedQuery.length > 0,
@@ -511,7 +609,8 @@ function SidebarSearchMediaResultsContent({
       items,
       selectedIndex,
       filters: {
-        projectId,
+        projectId: projectIds?.length === 1 ? projectIds[0]! : null,
+        projectIds,
         includeArchived: true,
         hiddenTags,
       },
@@ -521,7 +620,8 @@ function SidebarSearchMediaResultsContent({
   const handleViewAll = () => {
     openMediaGallery({
       environmentId,
-      initialProjectId: projectId,
+      initialProjectIds: projectIds,
+      initialScope: projectIds ? "project" : "all",
       initialQuery: debouncedQuery,
       initialKind: "all",
     });
