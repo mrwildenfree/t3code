@@ -237,7 +237,9 @@ describe("DraftAttachmentGallery & AttachmentInspectorDialog", () => {
       await router.load();
       await using screen = await render(<AppRoot router={router} />, { router: false });
 
-      await expect.element(page.getByText("Recent uploads")).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Uploads", exact: true }))
+        .toBeVisible();
       await expect.element(page.getByText("screenshot-0.png")).toBeVisible();
 
       const withGalleryOverlay = screen.container.querySelector<HTMLElement>(
@@ -1345,4 +1347,43 @@ describe("DraftAttachmentGallery & AttachmentInspectorDialog", () => {
       expect(usageRequests.at(-1)?.cursor).toBeUndefined();
     });
   });
+});
+
+it("defaults to uploads, keeps the media filter on source changes, and shows an empty agent tab", async () => {
+  await using _cleanup = galleryTestScope();
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-agent-outputs");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+  const [upload] = makeGalleryItems(1);
+  using _env = installFakeEnvironment([], { acceptCommands: true, attachmentLibrary: true });
+  using _list = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.listAttachments,
+    (input: AttachmentLibraryListInput) => {
+      const items = input.source === "agent" ? [] : [upload!];
+      return Effect.succeed({ items, totalCount: items.length, nextCursor: null, revision: 1 });
+    },
+  );
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _screen = await render(<AppRoot router={router} />, { router: false });
+  openMediaGallery({ environmentId: ENVIRONMENT_ID });
+  const modal = page.getByRole("dialog", { name: "Media & uploads" });
+  await expect
+    .element(modal.getByRole("button", { name: "Uploads", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(modal.getByRole("button", { name: /Inspect screenshot-0/ })).toBeVisible();
+  await modal.getByRole("button", { name: "Agent outputs", exact: true }).click();
+  await expect.element(modal.getByText("No agent outputs yet")).toBeVisible();
+  await modal.getByRole("button", { name: "Images", exact: true }).click();
+  await expect.element(modal.getByText("No matching agent outputs")).toBeVisible();
+  await modal.getByRole("button", { name: "Uploads", exact: true }).click();
+  await expect
+    .element(modal.getByRole("button", { name: "Images", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(modal.getByRole("button", { name: /Inspect screenshot-0/ })).toBeVisible();
 });

@@ -845,3 +845,66 @@ describe("threadMessageJump", () => {
     expect(document.body.textContent).not.toContain("Older Settled Hidden Thread");
   });
 });
+
+it("reveals and highlights the producing tool when work is hidden", async () => {
+  await using _cleanup = jumpTestScope();
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    toolCallVisibility: "zen",
+  });
+
+  const threadId = ThreadId.make("thread-tool-jump");
+  const [user, reply] = makeTurnPair(threadId, 0);
+  const toolId = TurnItemId.make("tool-screenshot");
+  const tool: OrchestrationV2TurnItem = {
+    id: toolId,
+    threadId,
+    runId: user!.runId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: "Take screenshot",
+    startedAt: AT,
+    completedAt: AT,
+    updatedAt: AT,
+    type: "dynamic_tool",
+    toolName: "browser.take_screenshot",
+    input: {},
+    output: { type: "image", mimeType: "image/png", data: SAMPLE_PNG_BASE64 },
+  };
+  using _env = installFakeEnvironment(
+    [
+      {
+        id: threadId,
+        title: "Screenshot thread",
+        runs: [],
+        items: [user!, tool, { ...reply!, ordinal: 2 }],
+      },
+    ],
+    { acceptCommands: true, attachmentLibrary: true },
+  );
+  requestThreadMessageJump({
+    environmentId: ENVIRONMENT_ID,
+    threadId,
+    target: { kind: "tool-output", turnItemId: toolId },
+  });
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threadId}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  await vi.waitFor(
+    () => {
+      const row = screen.container.querySelector(`[data-timeline-row-id="${toolId}"]`);
+      expect(row?.getAttribute("data-jump-highlighted")).toBe("true");
+      expect(row?.querySelector(`[data-work-entry-id="${toolId}"]`)).not.toBeNull();
+    },
+    { timeout: 10_000 },
+  );
+});

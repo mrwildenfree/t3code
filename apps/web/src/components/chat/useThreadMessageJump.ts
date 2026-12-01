@@ -51,6 +51,8 @@ function targetDescriptorForRequest(request: ThreadMessageJumpRequest): TargetDe
         slot: null,
         questionId: null,
       };
+    case "tool-output":
+      return { attachmentId: null, slot: null, questionId: null };
     case "question-answer":
       return {
         attachmentId: request.target.attachmentId,

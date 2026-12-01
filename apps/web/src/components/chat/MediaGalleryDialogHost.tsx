@@ -87,7 +87,7 @@ export function MediaGalleryDialogHost() {
             <div ref={setScrollRoot} className="min-h-0 flex-1 overflow-y-auto pe-1">
               {activeEnvironmentId !== null ? (
                 <AttachmentGalleryView
-                  key={`${activeEnvironmentId}:${galleryModal.initialProjectIds?.join(",") ?? ""}:${galleryModal.initialScope ?? ""}:${galleryModal.initialQuery}:${galleryModal.initialKind}`}
+                  key={`${activeEnvironmentId}:${galleryModal.initialProjectIds?.join(",") ?? ""}:${galleryModal.initialScope ?? ""}:${galleryModal.initialQuery}:${galleryModal.initialKind}:${galleryModal.initialSource}`}
                   environmentId={activeEnvironmentId}
                   projectIds={
                     activeEnvironmentId === galleryModal.environmentId
@@ -101,6 +101,7 @@ export function MediaGalleryDialogHost() {
                   }
                   initialQuery={galleryModal.initialQuery}
                   initialKind={galleryModal.initialKind}
+                  initialSource={galleryModal.initialSource}
                   variant="modal"
                   scrollRoot={scrollRoot}
                 />

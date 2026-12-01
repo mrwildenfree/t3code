@@ -122,7 +122,9 @@ const makeServerConfig = (
       capabilities: {
         ...descriptor.capabilities,
         issues: supportsIssues,
-        ...(supportsAttachmentLibrary ? { attachmentLibrary: true } : {}),
+        ...(supportsAttachmentLibrary
+          ? { attachmentLibrary: true, attachmentLibraryAgentOutputs: true }
+          : {}),
       },
     },
     auth,

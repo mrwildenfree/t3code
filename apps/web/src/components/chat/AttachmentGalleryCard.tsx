@@ -13,6 +13,7 @@ import { formatBytes } from "../../lib/formatBytes";
 import { cn } from "~/lib/utils";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { RelativeTime } from "../RelativeTime";
+import { attachmentGalleryAsset } from "./attachmentGalleryAssets";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 
 export function AttachmentGalleryCard({
@@ -51,15 +52,7 @@ export function AttachmentGalleryCard({
 
   const assetState = useAssetUrlState(
     nearViewport && item.isImage && item.fileAvailable ? environmentId : null,
-    item.isImage && item.fileAvailable
-      ? {
-          _tag: "attachment",
-          attachmentId: item.attachmentId,
-          fileName: item.name,
-          mimeType: item.mimeType,
-          disposition: "inline",
-        }
-      : null,
+    item.isImage && item.fileAvailable ? attachmentGalleryAsset(item, "inline") : null,
   );
   const previewSrc = assetState._tag === "Success" ? assetState.url : null;
   const imageFailed =

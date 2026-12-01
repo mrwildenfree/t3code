@@ -2,6 +2,7 @@ import {
   type AttachmentLibraryMomentTarget,
   type EnvironmentId,
   type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { create } from "zustand";
@@ -17,12 +18,14 @@ export interface ThreadMessageJumpRequest {
 interface ThreadMessageJumpState {
   readonly request: ThreadMessageJumpRequest | null;
   readonly highlightedThreadKey: string | null;
+  readonly highlightedToolItemId: TurnItemId | null;
   readonly archivedViewingThreadKey: string | null;
 }
 
 const INITIAL_THREAD_MESSAGE_JUMP_STATE: ThreadMessageJumpState = {
   request: null,
   highlightedThreadKey: null,
+  highlightedToolItemId: null,
   archivedViewingThreadKey: null,
 };
 
@@ -44,6 +47,7 @@ export function requestThreadMessageJump(
   useThreadMessageJumpStore.setState({
     request: { ...input, requestId },
     highlightedThreadKey: threadKey,
+    highlightedToolItemId: input.target.kind === "tool-output" ? input.target.turnItemId : null,
     archivedViewingThreadKey: input.archivedThread ? threadKey : null,
   });
   return requestId;
@@ -78,6 +82,7 @@ export function dismissThreadMessageJump(requestId?: string): void {
       ...current,
       request: null,
       highlightedThreadKey: null,
+      highlightedToolItemId: null,
     };
   });
 }
@@ -102,6 +107,7 @@ export function clearThreadMessageJumpForRoute(threadKey: string | null): void {
     return {
       request: clearRequest ? null : current.request,
       highlightedThreadKey: clearHighlight ? null : current.highlightedThreadKey,
+      highlightedToolItemId: clearHighlight ? null : current.highlightedToolItemId,
       archivedViewingThreadKey: clearArchived ? null : current.archivedViewingThreadKey,
     };
   });

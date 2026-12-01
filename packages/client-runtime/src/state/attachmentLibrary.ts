@@ -117,6 +117,7 @@ function normalizeAttachmentLibraryHiddenTags(
 export function attachmentLibraryFilters(
   input: Pick<
     AttachmentLibraryListInput,
+    | "source"
     | "projectId"
     | "projectIds"
     | "kind"
@@ -139,6 +140,7 @@ export function attachmentLibraryFilters(
     input.visibleDelegatedThreadIds,
   );
   return {
+    ...(input.source === "agent" ? { source: input.source } : {}),
     kind: input.kind ?? "all",
     includeArchived: input.includeArchived ?? true,
     ...(normalizedProjectIds !== undefined

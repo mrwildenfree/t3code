@@ -90,6 +90,7 @@ export function McpAppFrame(props: {
   readonly app: McpAppReference;
   readonly onSendMessage: ((text: string) => Promise<void>) | undefined;
   readonly awaitingUser?: boolean;
+  readonly readOnly?: boolean;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
   const { app } = props;
@@ -161,10 +162,12 @@ export function McpAppFrame(props: {
   const callTool = useAtomCommand(mcpAppEnvironment.callTool, { reportFailure: false });
   const toolInfo = useAtomCommand(mcpAppEnvironment.toolInfo, { reportFailure: false });
   const toolDefinition = useEnvironmentQuery(
-    mcpAppEnvironment.toolInfoQuery({
-      environmentId: props.environmentId,
-      input: { threadId: props.threadId, itemId: props.itemId, name: app.tool },
-    }),
+    props.readOnly
+      ? null
+      : mcpAppEnvironment.toolInfoQuery({
+          environmentId: props.environmentId,
+          input: { threadId: props.threadId, itemId: props.itemId, name: app.tool },
+        }),
   ).data?.tool;
   const readResource = useAtomCommand(mcpAppEnvironment.readResource, { reportFailure: false });
   const updateModelContext = useAtomCommand(mcpAppEnvironment.updateModelContext, {
@@ -280,12 +283,18 @@ export function McpAppFrame(props: {
       (data) => host.receive(data),
       () => setBridgeMissing(true),
     );
+    const requireLiveApp = () => {
+      if (readLive().props.readOnly) {
+        throw new McpAppHostRefusal({ message: "This app is open in a read-only preview." });
+      }
+    };
     const host = makeMcpAppHost({
       app,
       hostVersion: APP_VERSION,
       post: documentLink.post,
       hostContext,
       callTool: async ({ name, arguments: args }) => {
+        requireLiveApp();
         const { environmentId, input } = scope();
         const info = await readLive().toolInfo({ environmentId, input: { ...input, name } });
         if (info._tag !== "Success") throw commandFailure(info);
@@ -305,6 +314,7 @@ export function McpAppFrame(props: {
         return result.value;
       },
       readResource: async ({ uri }) => {
+        requireLiveApp();
         const { environmentId, input } = scope();
         const result = await readLive().readResource({
           environmentId,
@@ -320,6 +330,7 @@ export function McpAppFrame(props: {
         window.open(url, "_blank", "noopener,noreferrer");
       },
       sendMessage: async (text) => {
+        requireLiveApp();
         const send = readLive().props.onSendMessage;
         if (send === undefined)
           throw new McpAppHostRefusal({ message: "Messages are not available here." });
@@ -330,6 +341,7 @@ export function McpAppFrame(props: {
         await send(text);
       },
       updateModelContext: async (context) => {
+        requireLiveApp();
         const { environmentId, input } = scope();
         const result = await readLive().updateModelContext({
           environmentId,
@@ -345,7 +357,8 @@ export function McpAppFrame(props: {
         const otherFullscreen = document.querySelector("[data-mcp-app-fullscreen]");
         if (
           mode === "fullscreen" &&
-          (!fullscreenSupported ||
+          (readLive().props.readOnly ||
+            !fullscreenSupported ||
             document.activeElement !== frameRef.current ||
             !navigator.userActivation?.isActive ||
             performance.now() - lastPageInputAt < PAGE_ACTIVATION_MS ||
@@ -359,6 +372,7 @@ export function McpAppFrame(props: {
         return mode;
       },
       downloadFile: async (files) => {
+        requireLiveApp();
         const names = files.map((file) => file.name).join(", ");
         const approved = await ask(
           m(msg("Save {names} from {server}?", { names, server: app.server })),

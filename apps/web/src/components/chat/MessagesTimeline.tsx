@@ -515,6 +515,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const storedJumpRequest = useThreadMessageJumpStore((store) => store.request);
   const jumpHighlightedThreadKey = useThreadMessageJumpStore((store) => store.highlightedThreadKey);
+  const highlightedToolItemId = useThreadMessageJumpStore((store) => store.highlightedToolItemId);
+  const revealedWorkEntryId =
+    jumpHighlightedThreadKey === routeThreadKey ? highlightedToolItemId : null;
   const jumpRequest =
     storedJumpRequest !== null &&
     citationThreadRef !== null &&
@@ -637,6 +640,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         runlessWorkActive,
         toolCallVisibility,
         revealedMessageId,
+        revealedWorkEntryId,
       })
     : null;
   const activeFindRunId =
@@ -681,6 +685,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         runlessWorkActive,
         toolCallVisibility,
         revealedMessageId,
+        revealedWorkEntryId,
       })
     ).get(citedEntry.id);
     setCitationExpandedFor(citationRequest.key);
@@ -713,6 +718,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         runlessWorkActive,
         toolCallVisibility,
         revealedMessageId,
+        revealedWorkEntryId,
       })
     ).get(jumpEntry.id);
     setJumpExpandedFor(jumpRequest.requestId);
@@ -774,6 +780,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     worktreeSetup,
     toolCallVisibility,
     revealedMessageId,
+    revealedWorkEntryId,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   const matchedApprovalRequestIds = new Set<string>();

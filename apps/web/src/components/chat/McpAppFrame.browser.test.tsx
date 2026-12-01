@@ -216,4 +216,36 @@ describe("McpAppFrame", () => {
       ]),
     );
   });
+  it("refuses host requests from a gallery preview", async () => {
+    setup(
+      injectMcpAppDocumentBootstrap(`<script>
+const refused = new Set();
+addEventListener("message", (event) => {
+  if ([1, 2, 3].includes(event.data?.id) && event.data.error) refused.add(event.data.id);
+  if (refused.size === 3) ${sizeChanged(778)}
+});
+${HOST_REQUESTS}
+</script>`),
+    );
+    await using screen = await render(
+      <McpAppFrame
+        environmentId={EnvironmentId.make("environment")}
+        threadId={ThreadId.make("thread")}
+        conversationThreadId={ThreadId.make("thread")}
+        itemId={TurnItemId.make("item")}
+        revision="1"
+        app={{
+          attachmentId: "attachment",
+          server: "Demo",
+          tool: "show",
+          resourceUri: "ui://demo/app",
+        }}
+        onSendMessage={undefined}
+        readOnly
+      />,
+    );
+    const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+    await expect.element(frame.parentElement!.parentElement!).toHaveStyle({ height: "778px" });
+    expect(commands.labels).toEqual([]);
+  });
 });

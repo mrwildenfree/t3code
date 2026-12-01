@@ -1,6 +1,7 @@
 import type {
   AttachmentLibraryGroupItem,
   AttachmentLibraryKind,
+  AttachmentLibrarySource,
   EnvironmentId,
   ProjectId,
 } from "@t3tools/contracts";
@@ -14,9 +15,11 @@ export interface MediaGalleryModalState {
   readonly initialScope: "all" | "project" | null;
   readonly initialQuery: string;
   readonly initialKind: AttachmentLibraryKind;
+  readonly initialSource: AttachmentLibrarySource;
 }
 
 export interface AttachmentInspectorFilters {
+  readonly source?: AttachmentLibrarySource;
   readonly projectId?: ProjectId | null;
   readonly projectIds?: ReadonlyArray<ProjectId> | null;
   readonly includeArchived: boolean;
@@ -44,6 +47,7 @@ const INITIAL_MEDIA_GALLERY_STATE: MediaGalleryStoreState = {
     initialScope: null,
     initialQuery: "",
     initialKind: "all",
+    initialSource: "uploads",
   },
   inspector: null,
 };
@@ -72,6 +76,7 @@ export function openMediaGallery(input?: {
   readonly initialScope?: "all" | "project" | null;
   readonly initialQuery?: string;
   readonly initialKind?: AttachmentLibraryKind;
+  readonly initialSource?: AttachmentLibrarySource;
 }): void {
   const requestedEnvironmentId = input?.environmentId ?? null;
   const initialProjectIds = normalizeInitialProjectIds(input);
@@ -85,6 +90,7 @@ export function openMediaGallery(input?: {
       initialScope: initialProjectIds ? (input?.initialScope ?? null) : null,
       initialQuery: input?.initialQuery ?? "",
       initialKind: input?.initialKind ?? "all",
+      initialSource: input?.initialSource ?? "uploads",
     },
   }));
 }
@@ -110,6 +116,7 @@ export function closeMediaGallery(): void {
       initialScope: null,
       initialQuery: "",
       initialKind: "all",
+      initialSource: "uploads",
     },
   }));
 }

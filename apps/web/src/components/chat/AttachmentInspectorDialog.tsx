@@ -12,6 +12,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
+import { mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import { fileIconPathForMimeType } from "@t3tools/shared/mediaPreview";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
@@ -40,10 +41,13 @@ import { formatBytes } from "../../lib/formatBytes";
 import { useTheme } from "../../hooks/useTheme";
 import { readPreparedConnection } from "../../state/session";
 import { assetEnvironment } from "../../state/assets";
+import { useTurnItemDetail } from "../../state/queries";
 import { useProject } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
+import { FileSurfaceLoading } from "../files/fileSurfaceChrome";
 import { AttachmentFilePreview } from "../files/AttachmentFilePreview";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { AttachmentImage } from "../media/AttachmentImage";
@@ -55,6 +59,8 @@ import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Skeleton } from "../ui/skeleton";
 import { toastManager } from "../ui/toast";
+import { attachmentGalleryAsset, attachmentGalleryToolLabel } from "./attachmentGalleryAssets";
+import { McpAppFrame } from "./McpAppFrame";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import {
@@ -136,7 +142,11 @@ function UsageMomentCard({
         </div>
       </div>
 
-      {usage.promptSnippet ? (
+      {usage.toolName ? (
+        <p className="text-xs text-muted-foreground">
+          {gt("Produced by {tool}", { tool: attachmentGalleryToolLabel(usage.toolName) })}
+        </p>
+      ) : usage.promptSnippet ? (
         <p className="line-clamp-3 text-xs leading-relaxed text-foreground/90">
           {usage.promptSnippet}
         </p>
@@ -192,6 +202,48 @@ function UsageMomentCard({
   );
 }
 
+function GalleryMcpAppPreview({
+  environmentId,
+  item,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly item: AttachmentLibraryGroupItem;
+}) {
+  const output = item.toolOutput;
+  const target =
+    output?.kind === "mcp-app"
+      ? {
+          environmentId,
+          threadId: output.threadId,
+          itemId: output.turnItemId,
+          revision: item.latestUsedAt,
+        }
+      : null;
+  const detail = useTurnItemDetail(target);
+  const tool = detail.data?.item;
+  const app = tool?.type === "dynamic_tool" ? mcpAppFromToolItem(tool) : undefined;
+  if (!target || !app || app.attachmentId !== item.attachmentId) {
+    return detail.isPending ? (
+      <FileSurfaceLoading />
+    ) : (
+      <p className="p-4 text-xs text-muted-foreground">
+        <T>Preview unavailable</T>
+      </p>
+    );
+  }
+  return (
+    <div className="min-h-0 flex-1 overflow-auto">
+      <McpAppFrame
+        {...target}
+        conversationThreadId={item.latestUsage.threadId}
+        app={app}
+        onSendMessage={undefined}
+        readOnly
+      />
+    </div>
+  );
+}
+
 function AttachmentPreviewStage({
   environmentId,
   item,
@@ -206,17 +258,13 @@ function AttachmentPreviewStage({
   const [imageErrorSrc, setImageErrorSrc] = useState<string | null>(null);
   const mediaKind = attachmentLibraryMediaKind(item);
   const previewKind = mediaKind === "file" ? filePreviewKind(item) : null;
-  const inlineResource = item.fileAvailable
-    ? ({
-        _tag: "attachment",
-        attachmentId: item.attachmentId,
-        fileName: item.name,
-        mimeType: item.mimeType,
-        disposition: "inline",
-      } as const)
-    : null;
+  const inlineResource = item.fileAvailable ? attachmentGalleryAsset(item, "inline") : null;
+  const output = item.toolOutput;
   const assetState = useAssetUrlState(
-    item.fileAvailable && (mediaKind === "image" || mediaKind === "video") ? environmentId : null,
+    item.fileAvailable &&
+      (mediaKind === "image" || mediaKind === "video" || output?.kind === "html-render")
+      ? environmentId
+      : null,
     inlineResource,
   );
   const refreshUrl = useAssetUrlRefresh(environmentId, inlineResource);
@@ -230,10 +278,36 @@ function AttachmentPreviewStage({
           <T>Attachment file is no longer on disk</T>
         </p>
         <p className="max-w-xs text-xs text-muted-foreground">
-          <T>Conversation history for this upload is still searchable on the right.</T>
+          {item.toolOutput ? (
+            <T>You can still jump to the producing tool.</T>
+          ) : (
+            <T>Conversation history for this upload is still searchable on the right.</T>
+          )}
         </p>
       </div>
     );
+  }
+
+  if (output?.kind === "html-render") {
+    return assetUrl ? (
+      <HtmlRenderDocument
+        src={assetUrl}
+        title={output.title}
+        threadRef={{ environmentId, threadId: output.threadId }}
+        className="block min-h-0 w-full flex-1"
+        containScroll
+      />
+    ) : assetState._tag === "Failure" ? (
+      <p className="p-4 text-xs text-muted-foreground">
+        <T>Preview unavailable</T>
+      </p>
+    ) : (
+      <FileSurfaceLoading />
+    );
+  }
+
+  if (output?.kind === "mcp-app") {
+    return <GalleryMcpAppPreview environmentId={environmentId} item={item} />;
   }
 
   if (mediaKind === "image") {
@@ -463,7 +537,8 @@ function AttachmentInspectorDialogContent({
     hasNarrowingFilter && !useAllEnvironmentUses ? narrowingProjectIds : null;
   const activeIncludeArchived =
     hasNarrowingFilter && !useAllEnvironmentUses ? (filters?.includeArchived ?? true) : true;
-  const scopeKey = `${activeProjectIds?.join(",") ?? ""}\0${activeIncludeArchived ? "1" : "0"}\0${visibilityKey}`;
+  const source = filters?.source ?? "uploads";
+  const scopeKey = `${source}\0${activeProjectIds?.join(",") ?? ""}\0${activeIncludeArchived ? "1" : "0"}\0${visibilityKey}`;
 
   const [expandedImage, setExpandedImage] = useState<{
     readonly groupKey: string;
@@ -521,6 +596,7 @@ function AttachmentInspectorDialogContent({
           environmentId,
           input: {
             groupKey: requestGroupKey,
+            ...(source === "agent" ? { source } : {}),
             ...projectScopeInput(),
             includeArchived: activeIncludeArchived,
             ...visibilityInput(),
@@ -626,6 +702,7 @@ function AttachmentInspectorDialogContent({
               ? matchedUsage.fileAvailable
               : activeUsagesResult.fileAvailable,
             dimensions: activeUsagesResult.dimensions ?? item.dimensions,
+            ...(activeUsagesResult.toolOutput ? { toolOutput: activeUsagesResult.toolOutput } : {}),
             usageCount: activeUsagesResult.totalUsages,
             threadCount: activeUsagesResult.totalThreads,
           }
@@ -640,6 +717,7 @@ function AttachmentInspectorDialogContent({
             sizeBytes: activeUsagesResult.sizeBytes,
             fileAvailable: activeUsagesResult.fileAvailable,
             dimensions: activeUsagesResult.dimensions,
+            ...(activeUsagesResult.toolOutput ? { toolOutput: activeUsagesResult.toolOutput } : {}),
             usageCount: activeUsagesResult.totalUsages,
             threadCount: activeUsagesResult.totalThreads,
           }
@@ -656,13 +734,7 @@ function AttachmentInspectorDialogContent({
   const inlineAssetState = useAssetUrlState(
     !previewBlocked && displayItem.isImage && displayItem.fileAvailable ? environmentId : null,
     !previewBlocked && displayItem.isImage && displayItem.fileAvailable
-      ? {
-          _tag: "attachment",
-          attachmentId: displayItem.attachmentId,
-          fileName: displayItem.name,
-          mimeType: displayItem.mimeType,
-          disposition: "inline",
-        }
+      ? attachmentGalleryAsset(displayItem, "inline")
       : null,
   );
   const inlineImageUrl = inlineAssetState._tag === "Success" ? inlineAssetState.url : null;
@@ -696,6 +768,7 @@ function AttachmentInspectorDialogContent({
         environmentId,
         input: {
           groupKey: activeUsagesResult.groupKey,
+          ...(source === "agent" ? { source } : {}),
           ...projectScopeInput(),
           includeArchived: activeIncludeArchived,
           ...visibilityInput(),
@@ -791,9 +864,7 @@ function AttachmentInspectorDialogContent({
       return;
     }
     const targetGroupKey = displayItem.groupKey;
-    const targetAttachmentId = displayItem.attachmentId;
     const targetName = displayItem.name;
-    const targetMimeType = displayItem.mimeType;
     const failDownload = (description: string) => {
       setDownloadingGroupKey((current) => (current === targetGroupKey ? null : current));
       toastManager.add({
@@ -806,13 +877,7 @@ function AttachmentInspectorDialogContent({
     const signed = await createAssetUrl({
       environmentId,
       input: {
-        resource: {
-          _tag: "attachment",
-          attachmentId: targetAttachmentId,
-          fileName: targetName,
-          mimeType: targetMimeType,
-          disposition: "attachment",
-        },
+        resource: attachmentGalleryAsset(displayItem, "attachment"),
       },
     });
     if (signed._tag === "Failure") {

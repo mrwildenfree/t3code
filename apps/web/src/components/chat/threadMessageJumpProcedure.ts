@@ -81,6 +81,8 @@ function turnItemMatchesMomentTarget(
         item.status === "completed" &&
         sentMessageFromToolItem(item) !== undefined
       );
+    case "tool-output":
+      return item.id === target.turnItemId && item.type === "dynamic_tool";
     case "question-answer":
       return item.id === target.turnItemId && item.type === "user_input_request";
   }
@@ -95,6 +97,12 @@ export function timelineEntryMatchesMomentTarget(
       return entry.kind === "message" && entry.message.id === target.messageId;
     case "sent-message":
       return entry.kind === "sent-message" && entry.id === target.turnItemId;
+    case "tool-output":
+      return (
+        ((entry.kind === "html-render" || entry.kind === "sent-message") &&
+          entry.id === target.turnItemId) ||
+        (entry.kind === "work" && entry.entry.projectedItem?.sourceItemId === target.turnItemId)
+      );
     case "question-answer":
       return (
         entry.kind === "work" &&
@@ -108,6 +116,7 @@ function throughEntryIdForTarget(target: AttachmentLibraryMomentTarget): string 
     case "message":
       return target.messageId;
     case "sent-message":
+    case "tool-output":
     case "question-answer":
       return target.turnItemId;
   }
@@ -160,6 +169,9 @@ export function resolveJumpTargetPhase(input: {
       );
       break;
     }
+    case "tool-output":
+      row = input.rows.find((candidate) => candidate.id === source.id);
+      break;
     case "question-answer":
       row = input.rows.find(
         (candidate) =>
@@ -258,6 +270,10 @@ function momentTargetFromKey(key: JumpHistoryKey): AttachmentLibraryMomentTarget
             turnItemId: key.turnItemId,
             ...(key.attachmentId !== undefined ? { attachmentId: key.attachmentId } : {}),
           };
+    case "tool-output":
+      return key.turnItemId === undefined
+        ? null
+        : { kind: "tool-output", turnItemId: key.turnItemId };
     case "question-answer":
       return key.turnItemId === undefined ||
         key.questionId === undefined ||
@@ -339,7 +355,8 @@ export function useThreadMessageJumpHistory(
           turnItemId: request.target.kind !== "message" ? request.target.turnItemId : undefined,
           questionId:
             request.target.kind === "question-answer" ? request.target.questionId : undefined,
-          attachmentId: request.target.attachmentId,
+          attachmentId:
+            request.target.kind === "tool-output" ? undefined : request.target.attachmentId,
         }),
   );
 }

@@ -26,6 +26,7 @@ export function DraftAttachmentGallery({
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const [hasAnyUploads, setHasAnyUploads] = useState<boolean | null>(null);
   const [draftFilters, setDraftFilters] = useState<AttachmentGalleryViewHeaderState>({
+    source: "uploads",
     scope: "all",
     kind: "all",
     query: "",
@@ -77,6 +78,7 @@ export function DraftAttachmentGallery({
                     initialProjectId: projectId,
                     initialScope: projectId !== null ? draftFilters.scope : "all",
                     initialKind: draftFilters.kind,
+                    initialSource: draftFilters.source,
                     initialQuery: draftFilters.query,
                   })
                 }

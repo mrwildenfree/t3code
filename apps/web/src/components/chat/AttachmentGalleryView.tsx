@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   applyAttachmentLibraryPage,
   attachmentLibraryFilters,
@@ -7,12 +8,14 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type {
   AttachmentLibraryKind,
   AttachmentLibraryListResult,
+  AttachmentLibrarySource,
   EnvironmentId,
   ProjectId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { ImageIcon, RotateCcwIcon, SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { serverEnvironment } from "../../state/server";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { cn } from "~/lib/utils";
@@ -36,6 +39,7 @@ const DEFAULT_MODAL_LIMIT = 30;
 const SEARCH_DEBOUNCE_MS = 200;
 
 export interface AttachmentGalleryViewHeaderState {
+  readonly source: AttachmentLibrarySource;
   readonly scope: "all" | "project";
   readonly kind: AttachmentLibraryKind;
   readonly query: string;
@@ -48,6 +52,7 @@ export function AttachmentGalleryView({
   initialScope = null,
   initialQuery = "",
   initialKind = "all",
+  initialSource = "uploads",
   variant,
   scrollRoot = null,
   pageSize,
@@ -62,6 +67,7 @@ export function AttachmentGalleryView({
   readonly initialScope?: "all" | "project" | null;
   readonly initialQuery?: string;
   readonly initialKind?: AttachmentLibraryKind;
+  readonly initialSource?: AttachmentLibrarySource;
   readonly variant: "inline" | "modal";
   readonly scrollRoot?: HTMLElement | null;
   readonly pageSize?: number;
@@ -88,6 +94,12 @@ export function AttachmentGalleryView({
   const limit = pageSize ?? (variant === "inline" ? DEFAULT_INLINE_LIMIT : DEFAULT_MODAL_LIMIT);
   const [queryInput, setQueryInput] = useState(initialQuery);
   const [debouncedQuery, setDebouncedQuery] = useState(() => initialQuery.trim());
+  const supportsAgentOutputs =
+    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+      .attachmentLibraryAgentOutputs === true;
+  const [selectedSource, setSource] = useState(initialSource);
+  const source = supportsAgentOutputs ? selectedSource : "uploads";
+  const isAgent = source === "agent";
   const [kind, setKind] = useState<AttachmentLibraryKind>(initialKind);
   const [scope, setScope] = useState<"all" | "project">(() =>
     scopedProjectIds !== null ? (initialScope ?? (variant === "modal" ? "project" : "all")) : "all",
@@ -135,7 +147,7 @@ export function AttachmentGalleryView({
     effectiveProjectIds && effectiveProjectIds.length === 1 ? effectiveProjectIds[0]! : undefined;
   const isUnfiltered =
     effectiveProjectIds === null && kind === "all" && includeArchived && debouncedQuery === "";
-  const baseFilterKey = `${environmentId}\0${effectiveProjectIds?.join(",") ?? ""}\0${kind}\0${includeArchived ? "1" : "0"}\0${visibilityKey}\0${debouncedQuery}`;
+  const baseFilterKey = `${environmentId}\0${source}\0${effectiveProjectIds?.join(",") ?? ""}\0${kind}\0${includeArchived ? "1" : "0"}\0${visibilityKey}\0${debouncedQuery}`;
   const [cursorRecovery, setCursorRecovery] = useState<{
     readonly baseFilterKey: string;
     readonly attempts: number;
@@ -159,6 +171,7 @@ export function AttachmentGalleryView({
 
   const activeFiltersPayload = () =>
     attachmentLibraryFilters({
+      source,
       ...(effectiveProjectIds !== null
         ? effectiveProjectIds.length === 1
           ? { projectId: effectiveProjectIds[0]! }
@@ -194,12 +207,30 @@ export function AttachmentGalleryView({
             filterKey: requestFilterKey,
             result: null,
             loadingMore: false,
-            error: thrownErrorMessage(failure, m) ?? gt("Could not load uploads."),
+            error:
+              thrownErrorMessage(failure, m) ??
+              (isAgent ? gt("Could not load agent outputs.") : gt("Could not load uploads.")),
           });
           return;
         }
-        if (isUnfiltered) {
-          reportHasUploads(result.value.totalCount > 0);
+        if (isUnfiltered && onHasAnyUploadsChange !== undefined) {
+          if (result.value.totalCount > 0) {
+            reportHasUploads(true);
+          } else if (!isAgent) {
+            if (supportsAgentOutputs) {
+              void listAttachments(
+                { environmentId, input: { ...filters, source: "agent", limit: 1 } },
+                { signal: controller.signal },
+              ).then((agentResult) => {
+                if (controller.signal.aborted || activationIdRef.current !== activationId) return;
+                reportHasUploads(
+                  agentResult._tag === "Failure" || agentResult.value.totalCount > 0,
+                );
+              });
+            } else {
+              reportHasUploads(false);
+            }
+          }
         }
         setPageState({
           filterKey: requestFilterKey,
@@ -297,7 +328,9 @@ export function AttachmentGalleryView({
                   loadingMore: false,
                   error:
                     thrownErrorMessage(failure, m) ??
-                    gt("The upload list changed. Retry to refresh."),
+                    (isAgent
+                      ? gt("Could not load agent outputs.")
+                      : gt("The upload list changed. Retry to refresh.")),
                 }
               : current,
           );
@@ -308,7 +341,11 @@ export function AttachmentGalleryView({
             ? {
                 ...current,
                 loadingMore: false,
-                error: thrownErrorMessage(failure, m) ?? gt("Could not load more uploads."),
+                error:
+                  thrownErrorMessage(failure, m) ??
+                  (isAgent
+                    ? gt("Could not load agent outputs.")
+                    : gt("Could not load more uploads.")),
               }
             : current,
         );
@@ -329,7 +366,9 @@ export function AttachmentGalleryView({
             ? {
                 ...current,
                 loadingMore: false,
-                error: gt("The upload list changed. Retry to refresh."),
+                error: isAgent
+                  ? gt("Could not load agent outputs.")
+                  : gt("The upload list changed. Retry to refresh."),
               }
             : current,
         );
@@ -394,19 +433,43 @@ export function AttachmentGalleryView({
     setKind("all");
     setScope("all");
     setIncludeArchived(true);
-    onFilterStateChange?.({ scope: "all", kind: "all", query: "" });
+    onFilterStateChange?.({ source, scope: "all", kind: "all", query: "" });
   };
 
   return (
     <div data-attachment-gallery={variant} className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          {headerLeading}
+          {supportsAgentOutputs ? (
+            <ToggleGroup
+              aria-label={gt("Media source")}
+              value={[source]}
+              onValueChange={([selected]) => {
+                if ((selected !== "uploads" && selected !== "agent") || selected === source) return;
+                setSource(selected);
+                if (variant === "modal") scrollRoot?.scrollTo({ top: 0 });
+                onFilterStateChange?.({ source: selected, scope, kind, query: queryInput.trim() });
+              }}
+            >
+              <ToggleGroupItem value="uploads">
+                <T>Uploads</T>
+              </ToggleGroupItem>
+              <ToggleGroupItem value="agent">
+                <T>Agent outputs</T>
+              </ToggleGroupItem>
+            </ToggleGroup>
+          ) : (
+            headerLeading
+          )}
           {totalCount > 0 ? (
             <span className="text-xs text-muted-foreground tabular-nums">
-              {gt("{count, plural, one {{count} upload} other {{count} uploads}}", {
-                count: totalCount,
-              })}
+              {isAgent
+                ? gt("{count, plural, one {{count} output} other {{count} outputs}}", {
+                    count: totalCount,
+                  })
+                : gt("{count, plural, one {{count} upload} other {{count} uploads}}", {
+                    count: totalCount,
+                  })}
             </span>
           ) : null}
         </div>
@@ -426,10 +489,14 @@ export function AttachmentGalleryView({
               onChange={(event) => {
                 const nextQuery = event.target.value;
                 setQueryInput(nextQuery);
-                onFilterStateChange?.({ scope, kind, query: nextQuery.trim() });
+                onFilterStateChange?.({ source, scope, kind, query: nextQuery.trim() });
               }}
-              placeholder={gt("Search uploads, prompts, threads…")}
-              aria-label={gt("Search uploads")}
+              placeholder={
+                isAgent
+                  ? gt("Search outputs, tools, threads…")
+                  : gt("Search uploads, prompts, threads…")
+              }
+              aria-label={isAgent ? gt("Search agent outputs") : gt("Search uploads")}
             />
             {queryInput !== "" ? (
               <InputGroupAddon align="inline-end">
@@ -440,7 +507,7 @@ export function AttachmentGalleryView({
                   onClick={() => {
                     setQueryInput("");
                     setDebouncedQuery("");
-                    onFilterStateChange?.({ scope, kind, query: "" });
+                    onFilterStateChange?.({ source, scope, kind, query: "" });
                   }}
                 >
                   <XIcon />
@@ -463,10 +530,10 @@ export function AttachmentGalleryView({
             );
             if (selected) {
               setKind(selected);
-              onFilterStateChange?.({ scope, kind: selected, query: queryInput.trim() });
+              onFilterStateChange?.({ source, scope, kind: selected, query: queryInput.trim() });
             }
           }}
-          aria-label={gt("Filter upload type")}
+          aria-label={isAgent ? gt("Filter output type") : gt("Filter upload type")}
         >
           <ToggleGroupItem value="all">
             <T>All</T>
@@ -494,7 +561,7 @@ export function AttachmentGalleryView({
               );
               if (selected) {
                 setScope(selected);
-                onFilterStateChange?.({ scope: selected, kind, query: queryInput.trim() });
+                onFilterStateChange?.({ source, scope: selected, kind, query: queryInput.trim() });
               }
             }}
             aria-label={gt("Filter project scope")}
@@ -523,7 +590,7 @@ export function AttachmentGalleryView({
       {loadingInitial && items.length === 0 ? (
         <div
           role="status"
-          aria-label={gt("Loading uploads")}
+          aria-label={isAgent ? gt("Loading agent outputs") : gt("Loading uploads")}
           className={cn(
             "grid gap-3",
             variant === "inline"
@@ -565,11 +632,23 @@ export function AttachmentGalleryView({
         <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border/70 bg-card/25 px-4 py-8 text-center">
           <ImageIcon className="size-6 text-muted-foreground/70" aria-hidden="true" />
           <p className="text-sm font-medium text-foreground">
-            {hasActiveFilters ? <T>No matching uploads</T> : <T>No uploads recorded yet</T>}
+            {isAgent ? (
+              hasActiveFilters ? (
+                gt("No matching agent outputs")
+              ) : (
+                gt("No agent outputs yet")
+              )
+            ) : hasActiveFilters ? (
+              <T>No matching uploads</T>
+            ) : (
+              <T>No uploads recorded yet</T>
+            )}
           </p>
           <p className="max-w-md text-xs text-muted-foreground">
             {hasActiveFilters ? (
               <T>Try clearing filters or searching across all projects.</T>
+            ) : isAgent ? (
+              <T>Images, recordings, and other media produced by agents appear here.</T>
             ) : (
               <T>
                 Images, files, videos, and audio shared in prompts appear here for quick recall.
@@ -603,6 +682,7 @@ export function AttachmentGalleryView({
                     items,
                     selectedIndex: index,
                     filters: {
+                      source,
                       projectId: effectiveProjectId ?? null,
                       projectIds: effectiveProjectIds,
                       includeArchived,
