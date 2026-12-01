@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -25,7 +26,8 @@ import { RPC_REQUIRED_SCOPES } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as AttachmentLibrary from "./AttachmentLibrary.ts";
-import { toolAttachmentMetadata } from "./attachmentLibraryToolOutputs.ts";
+import { grouped, visibleOccurrences } from "./attachmentLibraryQuery.ts";
+import { toolAttachmentMetadata, upsertToolAttachments } from "./attachmentLibraryToolOutputs.ts";
 import {
   FULL_REFRESH_TTL_MS,
   makeIdentityResolverWithHooks,
@@ -106,7 +108,32 @@ const setup = Effect.gen(function* () {
     VALUES (${id},'t',${runId},${ordinal},${type},'completed',${at},${json(payload)})`;
   yield* project("p", "Blue project");
   yield* thread("t");
-  return { sql, library, fs, path, attachmentsDir, write, project, thread, message, run, item };
+  const toolItem = (
+    id: string,
+    payload: Parameters<typeof toolAttachmentMetadata>[2],
+    ordinal: number,
+    runId = "r",
+  ) =>
+    Effect.gen(function* () {
+      yield* item(id, "dynamic_tool", payload, ordinal, runId);
+      const metadata = toolAttachmentMetadata("t", id, payload);
+      if (metadata !== null)
+        yield* upsertToolAttachments(sql, { id, threadId: "t", runId, updatedAt: at }, metadata);
+    });
+  return {
+    sql,
+    library,
+    fs,
+    path,
+    attachmentsDir,
+    write,
+    project,
+    thread,
+    message,
+    run,
+    item,
+    toolItem,
+  };
 });
 
 it.effect(
@@ -915,23 +942,31 @@ it.effect(
 
 it.effect("separates agent assets from uploads and applies the same visibility to usages", () =>
   Effect.gen(function* () {
-    const { library, sql, message, item, thread, write } = yield* setup;
+    const { library, sql, message, toolItem, thread, write } = yield* setup;
     yield* message("upload", "t", [file("upload")]);
     yield* message("reply", "t", [file("assistant")], "", null, "assistant");
     yield* message("sent", "t", [file("agent-sent")]);
     yield* sql`UPDATE orchestration_v2_projection_messages
       SET payload_json = json_set(payload_json, '$.createdBy', 'agent') WHERE message_id = 'sent'`;
-    const image = { type: "image", mimeType: "image/png", data: "YWJj" };
-    const screenshot = { toolName: "browser.take_screenshot", output: image };
-    yield* item("shot", "dynamic_tool", screenshot, 1);
-    yield* sql`UPDATE orchestration_v2_projection_turn_items SET
-      gallery_outputs_json = ${toolAttachmentMetadata("t", "shot", screenshot)} WHERE turn_item_id = 'shot'`;
+    yield* toolItem(
+      "shot",
+      {
+        toolName: "browser.take_screenshot",
+        output: {
+          type: "image",
+          mimeType: "image/png",
+          data: "YWJj",
+        },
+      },
+      1,
+    );
 
     const recordingId = "t-00000000-0000-4000-8000-000000000001-webm";
-    const recording = { toolName: "t3-code.preview_recording_stop", output: { id: recordingId } };
-    yield* item("recording", "dynamic_tool", recording, 2);
-    yield* sql`UPDATE orchestration_v2_projection_turn_items SET
-      gallery_outputs_json = ${toolAttachmentMetadata("t", "recording", recording)} WHERE turn_item_id = 'recording'`;
+    yield* toolItem(
+      "recording",
+      { toolName: "t3-code.preview_recording_stop", output: { id: recordingId } },
+      2,
+    );
     yield* write(recordingId, "video-file", ".webm");
 
     assert.deepStrictEqual(
@@ -940,6 +975,12 @@ it.effect("separates agent assets from uploads and applies the same visibility t
     );
     const results = yield* library.list({ source: "agent" });
     assert.strictEqual(results.totalCount, 4);
+    assert.deepStrictEqual(
+      (yield* library.list({ source: "agent", query: "take_SCREENSHOT" })).items.map(
+        (entry) => entry.toolOutput?.turnItemId,
+      ),
+      [TurnItemId.make("shot")],
+    );
     assert.deepInclude((yield* library.list({ source: "agent", kind: "video" })).items[0], {
       attachmentId: recordingId,
       sizeBytes: 10,
@@ -968,6 +1009,7 @@ it.effect("separates agent assets from uploads and applies the same visibility t
     assert.deepStrictEqual(usages.usages[0]?.target, {
       kind: "tool-output",
       turnItemId: TurnItemId.make("shot"),
+      work: { sourceThreadId: ThreadId.make("t"), runId: RunId.make("r"), ordinal: 1 },
     });
     assert.deepInclude(usages.toolOutput, {
       kind: "image",
@@ -985,5 +1027,182 @@ it.effect("separates agent assets from uploads and applies the same visibility t
       (yield* library.getUsages({ ...hidden, groupKey: shot.groupKey }).pipe(Effect.flip))._tag,
       "AttachmentLibraryGroupNotFoundError",
     );
+  }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("looks up agent attachment occurrences by source thread", () =>
+  Effect.gen(function* () {
+    const { sql, project, thread, message, toolItem } = yield* setup;
+    yield* project("other", "Other project");
+    yield* thread("other", "other");
+    yield* message("elsewhere", "other", [file("other")], "", null, "assistant");
+    yield* message("in-scope", "t", [file("target")], "", null, "assistant");
+    yield* toolItem(
+      "plan-shot",
+      {
+        toolName: "get_screenshot",
+        output: {
+          type: "image",
+          mimeType: "image/png",
+          data: "YWJj",
+        },
+      },
+      1,
+    );
+
+    const plan = yield* sql<{ detail: string }>`
+      EXPLAIN QUERY PLAN ${visibleOccurrences(sql, { source: "agent", projectId: ProjectId.make("p") })}
+      ${grouped(sql, sql`1`)} SELECT * FROM groups`;
+    const lookups = plan
+      .map(({ detail }) => detail)
+      .filter((detail) =>
+        /occurrences|ma_thread|ta_thread|projection_tool_attachments|SCAN a|SEARCH a|BLOOM FILTER ON a/.test(
+          detail,
+        ),
+      );
+    assert.isTrue(
+      lookups.some((detail) => detail.startsWith("SEARCH a USING INDEX ma_thread (thread_id=?)")),
+      lookups.join("\n"),
+    );
+    assert.isTrue(
+      lookups.some((detail) => detail.includes("ta_thread (thread_id=?)")),
+      lookups.join("\n"),
+    );
+  }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("keeps tool occurrences in the saved fork run set up to the cutoff", () =>
+  Effect.gen(function* () {
+    const { library, sql, thread, run, toolItem } = yield* setup;
+    yield* run("included", "t", 1);
+    yield* run("excluded", "t", 2);
+    yield* run("cutoff", "t", 3);
+    yield* run("after-cutoff", "t", 4);
+    yield* thread("fork", "p", { forkedFrom: { type: "run", threadId: "t", runId: "cutoff" } }, [
+      "included",
+      "cutoff",
+      "after-cutoff",
+    ]);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${at} WHERE thread_id = 't'`;
+    for (const id of ["included", "excluded", "cutoff", "after-cutoff"]) {
+      yield* toolItem(
+        id,
+        {
+          toolName: "get_screenshot",
+          output: { type: "image", mimeType: "image/png", data: "YWJj" },
+        },
+        1,
+        id,
+      );
+    }
+    const list = yield* library.list({ source: "agent" });
+    assert.deepStrictEqual(list.items.map((entry) => entry.toolOutput?.turnItemId).toSorted(), [
+      TurnItemId.make("cutoff"),
+      TurnItemId.make("included"),
+    ]);
+    const detail = yield* library.getUsages({ source: "agent", groupKey: list.items[0]!.groupKey });
+    assert.deepInclude(detail.usages[0], {
+      displayThreadId: ThreadId.make("fork"),
+      sourceThreadId: ThreadId.make("t"),
+      inherited: true,
+    });
+  }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("refreshes tool files only on revision, directory change or TTL", () =>
+  Effect.gen(function* () {
+    const { sql, write, fs, path, attachmentsDir, toolItem } = yield* setup;
+    const observed: string[] = [];
+    const resolver = yield* makeIdentityResolverWithHooks({
+      onObserveFile: (id) => observed.push(id),
+    });
+    const id = "t-00000000-0000-4000-8000-000000000001-webm";
+    const second = "t-00000000-0000-4000-8000-000000000002-webm";
+    const record = (itemId: string, id: string, ordinal: number) =>
+      toolItem(itemId, { toolName: "t3-code.preview_recording_stop", output: { id } }, ordinal);
+    yield* write(id, "video-one", ".webm");
+    yield* write(second, "video-two", ".webm");
+    yield* record("first", id, 1);
+    yield* resolver.refreshLibrary();
+    yield* resolver.refreshLibrary({ includeToolFiles: true });
+    assert.deepStrictEqual(observed.splice(0), [id]);
+
+    yield* resolver.refreshLibrary({ includeToolFiles: true });
+    yield* resolver.refreshLibrary({ includeToolFiles: true, onlyUncached: true });
+    assert.deepStrictEqual(observed.splice(0), []);
+
+    yield* record("second", second, 2);
+    yield* resolver.refreshLibrary({ includeToolFiles: true, onlyUncached: true });
+    assert.deepStrictEqual(observed.splice(0), [second]);
+
+    yield* fs.remove(path.join(attachmentsDir, second + ".webm"));
+    yield* resolver.refreshLibrary({ includeToolFiles: true });
+    assert.deepStrictEqual(observed.splice(0).toSorted(), [id, second]);
+
+    yield* TestClock.adjust(FULL_REFRESH_TTL_MS);
+    yield* resolver.refreshLibrary({ includeToolFiles: true });
+    assert.deepStrictEqual(observed.toSorted(), [id, second]);
+
+    yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'first'`;
+    assert.deepStrictEqual(
+      yield* sql`
+      SELECT attachment_id FROM orchestration_v2_attachment_identities WHERE attachment_id = ${id}`,
+      [],
+    );
+  }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("invalidates agent pages on message actor and tool run changes", () =>
+  Effect.gen(function* () {
+    const { sql, library, message, run, toolItem } = yield* setup;
+    const revision = sql<{
+      projection_revision: number;
+    }>`SELECT projection_revision FROM attachment_library_revision`;
+    yield* message("sent", "t", [file("sent")]);
+    const [beforeActor] = yield* revision;
+    yield* sql`UPDATE orchestration_v2_projection_messages
+      SET payload_json = json_set(payload_json, '$.createdBy', 'agent') WHERE message_id = 'sent'`;
+    assert.isAbove((yield* revision)[0]!.projection_revision, beforeActor!.projection_revision);
+    assert.strictEqual((yield* library.list({ source: "agent" })).totalCount, 1);
+    yield* toolItem(
+      "shot",
+      {
+        toolName: "get_screenshot",
+        output: {
+          type: "image",
+          mimeType: "image/png",
+          data: "YWJj",
+        },
+      },
+      1,
+    );
+    let [beforeRun] = yield* revision;
+    yield* run("r", "t", 1);
+    assert.strictEqual(
+      (yield* revision)[0]!.projection_revision,
+      beforeRun!.projection_revision + 1,
+    );
+
+    const firstPage = yield* library.list({ source: "agent", limit: 1 });
+    [beforeRun] = yield* revision;
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'rolled_back' WHERE run_id = 'r'`;
+    assert.strictEqual(
+      (yield* revision)[0]!.projection_revision,
+      beforeRun!.projection_revision + 1,
+    );
+    assert.strictEqual((yield* library.list({ source: "agent" })).totalCount, 1);
+    assert.strictEqual(
+      (yield* library.list({ source: "agent", cursor: firstPage.nextCursor! }).pipe(Effect.flip))
+        ._tag,
+      "AttachmentLibraryCursorExpiredError",
+    );
+
+    [beforeRun] = yield* revision;
+    yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = 'r'`;
+    assert.strictEqual(
+      (yield* revision)[0]!.projection_revision,
+      beforeRun!.projection_revision + 1,
+    );
+    assert.strictEqual((yield* library.list({ source: "agent" })).totalCount, 2);
   }).pipe(Effect.provide(fixture)),
 );

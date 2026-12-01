@@ -2,7 +2,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { toolAttachmentMetadata } from "../../orchestration-v2/attachmentLibraryToolOutputs.ts";
+// Use the live indexer so backfilled assets match assets from projection replay.
+import {
+  toolAttachmentMetadata,
+  upsertToolAttachments,
+} from "../../orchestration-v2/attachmentLibraryToolOutputs.ts";
 
 const turnItems = "orchestration_v2_projection_turn_items";
 const toolAttachments = "orchestration_v2_projection_tool_attachments";
@@ -17,17 +21,8 @@ const decodeLegacyItem = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
 
-const fill = `INSERT INTO ${toolAttachments}
-  (turn_item_id, slot, thread_id, run_id, created_at, attachment_id, attachment_type, name, mime_type, size_bytes, tool_output_json)
-  SELECT NEW.turn_item_id, asset.value ->> '$.slot', NEW.thread_id, NEW.run_id, NEW.updated_at,
-    asset.value ->> '$.attachmentId', asset.value ->> '$.type', asset.value ->> '$.name',
-    asset.value ->> '$.mimeType', asset.value ->> '$.size', asset.value -> '$.output'
-  FROM json_each(NEW.gallery_outputs_json) asset
-  WHERE NEW.type = 'dynamic_tool' AND NEW.status = 'completed'`;
-
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql.unsafe(`ALTER TABLE ${turnItems} ADD COLUMN gallery_outputs_json TEXT`);
   yield* sql.unsafe(`CREATE TABLE ${toolAttachments} (
     turn_item_id TEXT NOT NULL, slot INTEGER NOT NULL, thread_id TEXT NOT NULL, run_id TEXT,
     created_at TEXT NOT NULL, attachment_id TEXT NOT NULL, attachment_type TEXT NOT NULL,
@@ -36,19 +31,17 @@ export default Effect.gen(function* () {
   ) WITHOUT ROWID`);
   yield* sql.unsafe(`CREATE INDEX ta_thread ON ${toolAttachments}(thread_id, run_id)`);
   yield* sql.unsafe(`CREATE INDEX ta_id ON ${toolAttachments}(attachment_id)`);
-  yield* sql.unsafe(`CREATE TRIGGER ta_insert AFTER INSERT ON ${turnItems}
-    WHEN NEW.type = 'dynamic_tool' AND NEW.status = 'completed' AND NEW.gallery_outputs_json IS NOT NULL
-    BEGIN ${fill}; ${bump}; END`);
-  yield* sql.unsafe(`CREATE TRIGGER ta_update AFTER UPDATE ON ${turnItems}
-    WHEN (OLD.gallery_outputs_json IS NOT NULL OR NEW.gallery_outputs_json IS NOT NULL)
-      AND (OLD.type IS NOT NEW.type OR OLD.status IS NOT NEW.status
-        OR OLD.gallery_outputs_json IS NOT NEW.gallery_outputs_json OR OLD.turn_item_id IS NOT NEW.turn_item_id
-        OR OLD.thread_id IS NOT NEW.thread_id OR OLD.run_id IS NOT NEW.run_id
-        OR OLD.updated_at IS NOT NEW.updated_at OR OLD.payload_json IS NOT NEW.payload_json)
-    BEGIN DELETE FROM ${toolAttachments} WHERE turn_item_id = OLD.turn_item_id; ${fill}; ${bump}; END`);
+  for (const event of ["INSERT", "UPDATE", "DELETE"]) {
+    yield* sql.unsafe(`CREATE TRIGGER ta_revision_${event.toLowerCase()} AFTER ${event} ON ${toolAttachments}
+      BEGIN ${bump}; END`);
+  }
   yield* sql.unsafe(`CREATE TRIGGER ta_delete AFTER DELETE ON ${turnItems}
-    WHEN OLD.gallery_outputs_json IS NOT NULL
-    BEGIN DELETE FROM ${toolAttachments} WHERE turn_item_id = OLD.turn_item_id; ${bump}; END`);
+    WHEN OLD.type = 'dynamic_tool'
+    BEGIN DELETE FROM ${toolAttachments} WHERE turn_item_id = OLD.turn_item_id; END`);
+  yield* sql.unsafe(`CREATE TRIGGER ta_unsettled AFTER UPDATE OF type, status ON ${turnItems}
+    WHEN OLD.type = 'dynamic_tool' AND OLD.status = 'completed'
+      AND (NEW.type <> 'dynamic_tool' OR NEW.status <> 'completed')
+    BEGIN DELETE FROM ${toolAttachments} WHERE turn_item_id = OLD.turn_item_id; END`);
   yield* sql.unsafe(`CREATE TRIGGER ta_message_actor AFTER UPDATE OF payload_json ON ${messages}
     WHEN EXISTS (SELECT 1 FROM ${messageAttachments} WHERE message_id = NEW.message_id)
       AND NEW.role = 'user' AND json_valid(OLD.payload_json) AND json_valid(NEW.payload_json)
@@ -56,11 +49,11 @@ export default Effect.gen(function* () {
     BEGIN ${bump}; END`);
   for (const [name, event, row] of [
     ["insert", "INSERT", "NEW"],
-    ["update", "UPDATE OF status", "NEW"],
+    ["update", "UPDATE OF status, ordinal, completed_at", "NEW"],
     ["delete", "DELETE", "OLD"],
   ] as const) {
     yield* sql.unsafe(`CREATE TRIGGER ta_run_${name} AFTER ${event} ON ${runs}
-      WHEN ${name === "update" ? "OLD.status IS NOT NEW.status AND " : ""}
+      WHEN ${name === "update" ? "(OLD.status IS NOT NEW.status OR OLD.ordinal IS NOT NEW.ordinal OR OLD.completed_at IS NOT NEW.completed_at) AND " : ""}
         EXISTS (SELECT 1 FROM ${toolAttachments} WHERE thread_id = ${row}.thread_id AND run_id = ${row}.run_id)
       BEGIN ${bump}; END`);
   }
@@ -80,12 +73,17 @@ export default Effect.gen(function* () {
       rowid: number;
       turn_item_id: string;
       thread_id: string;
+      run_id: string | null;
+      updated_at: string;
       payload_json: string;
     }>`
-      SELECT rowid, turn_item_id, thread_id, payload_json FROM ${sql.literal(turnItems)}
+      SELECT rowid, turn_item_id, thread_id, run_id, updated_at, payload_json FROM ${sql.literal(turnItems)}
       WHERE rowid > ${after} AND type = 'dynamic_tool' AND status = 'completed'
-        AND (instr(payload_json, '"image"') > 0 OR instr(payload_json, 'htmlRender') > 0
-          OR instr(payload_json, 't3McpApp') > 0 OR instr(payload_json, 'recording_stop') > 0)
+        AND instr(payload_json, '"output"') > 0
+        AND ((instr(payload_json, '"image"') > 0 AND instr(payload_json, '"data"') > 0
+            AND (instr(payload_json, '"mimeType"') > 0 OR instr(payload_json, '"media_type"') > 0))
+          OR instr(payload_json, 'htmlRender') > 0 OR instr(payload_json, 't3McpApp') > 0
+          OR instr(payload_json, 'recording_stop') > 0)
       ORDER BY rowid LIMIT 16`;
     if (candidates.length === 0) break;
     for (const row of candidates) {
@@ -101,8 +99,16 @@ export default Effect.gen(function* () {
           : {}),
       });
       if (metadata !== null)
-        yield* sql`UPDATE ${sql.literal(turnItems)}
-        SET gallery_outputs_json = ${metadata}, inline_work_output = 1 WHERE rowid = ${row.rowid}`;
+        yield* upsertToolAttachments(
+          sql,
+          {
+            id: row.turn_item_id,
+            threadId: row.thread_id,
+            runId: row.run_id,
+            updatedAt: row.updated_at,
+          },
+          metadata,
+        );
     }
   }
 });

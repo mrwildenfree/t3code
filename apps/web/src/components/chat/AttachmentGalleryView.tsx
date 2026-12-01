@@ -56,7 +56,6 @@ export function AttachmentGalleryView({
   variant,
   scrollRoot = null,
   pageSize,
-  headerLeading,
   headerActions,
   onFilterStateChange,
   onHasAnyUploadsChange,
@@ -71,7 +70,6 @@ export function AttachmentGalleryView({
   readonly variant: "inline" | "modal";
   readonly scrollRoot?: HTMLElement | null;
   readonly pageSize?: number;
-  readonly headerLeading?: ReactNode;
   readonly headerActions?: ReactNode;
   readonly onFilterStateChange?: (state: AttachmentGalleryViewHeaderState) => void;
   readonly onHasAnyUploadsChange?: (hasAny: boolean) => void;
@@ -439,7 +437,12 @@ export function AttachmentGalleryView({
   return (
     <div data-attachment-gallery={variant} className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {variant === "inline" ? (
+            <h2 className="text-xs font-medium tracking-wide text-muted-foreground">
+              {isAgent ? <T>Agent outputs</T> : <T>Recent uploads</T>}
+            </h2>
+          ) : null}
           {supportsAgentOutputs ? (
             <ToggleGroup
               aria-label={gt("Media source")}
@@ -458,9 +461,7 @@ export function AttachmentGalleryView({
                 <T>Agent outputs</T>
               </ToggleGroupItem>
             </ToggleGroup>
-          ) : (
-            headerLeading
-          )}
+          ) : null}
           {totalCount > 0 ? (
             <span className="text-xs text-muted-foreground tabular-nums">
               {isAgent

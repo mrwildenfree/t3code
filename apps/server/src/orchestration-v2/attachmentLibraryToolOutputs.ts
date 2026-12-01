@@ -15,6 +15,7 @@ import {
   parseThreadSegmentFromAttachmentId,
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
+import type * as SqlClient from "effect/sql/SqlClient";
 import { sanitizeField } from "./attachmentLibraryMoments.ts";
 
 export function toolAttachmentMetadata(
@@ -27,8 +28,20 @@ export function toolAttachmentMetadata(
   },
 ) {
   if (item.output === undefined || item.viewedImagePath !== undefined) return null;
-  const kind = classifyToolActivity({ data: { toolName: item.toolName } });
+  const name = item.toolName
+    ?.split(/__|[./]/u)
+    .at(-1)
+    ?.trim();
+  const kind = classifyToolActivity({ data: { toolName: name } });
   if (kind === "read" || kind === "search") return null;
+  const token = name?.replace(/[_\s-]/gu, "").toLowerCase();
+  if (
+    token &&
+    /^(?:read(?:many|multiple)?(?:media|image|text|binary)?files?|readimages?|viewimage)$/u.test(
+      token,
+    )
+  )
+    return null;
 
   const toolName = sanitizeField(item.toolName ?? "", 160, "Tool");
   const fields = { toolName, turnItemId: itemId, threadId };
@@ -69,7 +82,7 @@ export function toolAttachmentMetadata(
   if (html || app ? extension !== "html" : extension !== "mp4" && extension !== "webm") {
     return images.length > 0 ? JSON.stringify(images) : null;
   }
-  const name = html
+  const attachmentName = html
     ? htmlRenderFileName(html.title)
     : app
       ? mcpAppFileName(app)
@@ -80,7 +93,7 @@ export function toolAttachmentMetadata(
       slot: -1,
       attachmentId,
       type: "file",
-      name: sanitizeField(name, 255, "Output"),
+      name: sanitizeField(attachmentName, 255, "Output"),
       mimeType: html || app ? "text/html" : `video/${extension}`,
       size: 0,
       output: html
@@ -89,3 +102,30 @@ export function toolAttachmentMetadata(
     },
   ]);
 }
+
+export const upsertToolAttachments = (
+  sql: SqlClient.SqlClient,
+  item: {
+    readonly id: string;
+    readonly threadId: string;
+    readonly runId: string | null;
+    readonly updatedAt: string;
+  },
+  metadata: string,
+) => sql`
+  INSERT INTO orchestration_v2_projection_tool_attachments
+    (turn_item_id, slot, thread_id, run_id, created_at, attachment_id, attachment_type, name, mime_type, size_bytes, tool_output_json)
+  SELECT ${item.id}, asset.value ->> '$.slot', ${item.threadId}, ${item.runId}, ${item.updatedAt},
+    asset.value ->> '$.attachmentId', asset.value ->> '$.type', asset.value ->> '$.name',
+    asset.value ->> '$.mimeType', asset.value ->> '$.size', asset.value -> '$.output'
+  FROM json_each(${metadata}) asset WHERE 1
+  ON CONFLICT(turn_item_id, slot) DO UPDATE SET
+    thread_id = excluded.thread_id,
+    run_id = excluded.run_id,
+    created_at = excluded.created_at,
+    attachment_id = excluded.attachment_id,
+    attachment_type = excluded.attachment_type,
+    name = excluded.name,
+    mime_type = excluded.mime_type,
+    size_bytes = excluded.size_bytes,
+    tool_output_json = excluded.tool_output_json`;

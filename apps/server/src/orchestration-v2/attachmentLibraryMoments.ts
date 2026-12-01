@@ -1,9 +1,10 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- occurrence fingerprints must stay bounded for imported IDs.
 import * as NodeCrypto from "node:crypto";
-import type {
-  AttachmentLibraryMomentTarget,
-  AttachmentLibraryUsage,
-  TurnItemId,
+import {
+  RunId,
+  type AttachmentLibraryMomentTarget,
+  type AttachmentLibraryUsage,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
@@ -112,7 +113,24 @@ export const readUsage = Effect.fn("AttachmentLibrary.readUsage")(function* (
   const toolOutput = row.tool_output_json === null ? null : decodeToolOutput(row.tool_output_json);
   if (toolOutput !== null) {
     messageData = { text: "", role: "assistant", actor: "agent" };
-    target = { kind: "tool-output", turnItemId: toolOutput.turnItemId };
+    const [item] =
+      row.run_id === null
+        ? []
+        : yield* sql<{ ordinal: number }>`
+      SELECT ordinal FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${toolOutput.turnItemId}`;
+    target = {
+      kind: "tool-output",
+      turnItemId: toolOutput.turnItemId,
+      ...(item === undefined || row.run_id === null
+        ? {}
+        : {
+            work: {
+              sourceThreadId: row.thread_id,
+              runId: RunId.make(row.run_id),
+              ordinal: item.ordinal,
+            },
+          }),
+    };
   } else if (row.turn_item_id !== null && row.question_id !== null) {
     let payloadJson = caches.qaItems.get(row.turn_item_id);
     if (payloadJson === undefined) {

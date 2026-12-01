@@ -1371,6 +1371,10 @@ it("defaults to uploads, keeps the media filter on source changes, and shows an 
   const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
   await router.load();
   await using _screen = await render(<AppRoot router={router} />, { router: false });
+  const draftGallery = page.getByRole("region", { name: "Recent uploads" });
+  await expect.element(draftGallery.getByRole("heading", { name: "Recent uploads" })).toBeVisible();
+  await draftGallery.getByRole("button", { name: "Agent outputs", exact: true }).click();
+  await expect.element(draftGallery.getByRole("heading", { name: "Agent outputs" })).toBeVisible();
   openMediaGallery({ environmentId: ENVIRONMENT_ID });
   const modal = page.getByRole("dialog", { name: "Media & uploads" });
   await expect

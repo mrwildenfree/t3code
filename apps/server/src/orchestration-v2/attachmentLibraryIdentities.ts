@@ -78,6 +78,8 @@ export const makeIdentityResolverWithHooks = Effect.fn("AttachmentLibrary.makeId
     let lastUncachedCheckRevision: number | null = null;
     let lastFullRefreshAtMs: number | null = null;
     let lastAttachmentsDirStamp: string | null = null;
+    let lastToolCheckRevision: number | null = null;
+    let lastToolFullRefresh: { readonly stamp: string; readonly at: number } | null = null;
 
     const observeAttachmentsDirStamp = () =>
       Effect.promise(async () => {
@@ -184,9 +186,11 @@ export const makeIdentityResolverWithHooks = Effect.fn("AttachmentLibrary.makeId
         const now = DateTime.formatIso(yield* DateTime.now);
         yield* sql`INSERT INTO orchestration_v2_attachment_identities
       (attachment_id, sha256, actual_size_bytes, file_mtime_ms, file_dev, file_ino, file_ctime_ms, width, height, state, checked_at)
-      VALUES (${attachmentId}, ${next.sha256}, ${next.actual_size_bytes}, ${next.file_mtime_ms},
+      SELECT ${attachmentId}, ${next.sha256}, ${next.actual_size_bytes}, ${next.file_mtime_ms},
         ${next.file_dev}, ${next.file_ino}, ${next.file_ctime_ms},
-        ${next.width}, ${next.height}, ${next.state}, ${now})
+        ${next.width}, ${next.height}, ${next.state}, ${now}
+      WHERE EXISTS (SELECT 1 FROM orchestration_v2_projection_message_attachments WHERE attachment_id = ${attachmentId})
+        OR EXISTS (SELECT 1 FROM orchestration_v2_projection_tool_attachments WHERE attachment_id = ${attachmentId})
       ON CONFLICT(attachment_id) DO UPDATE SET sha256=excluded.sha256, actual_size_bytes=excluded.actual_size_bytes,
         file_mtime_ms=excluded.file_mtime_ms, file_dev=excluded.file_dev, file_ino=excluded.file_ino,
         file_ctime_ms=excluded.file_ctime_ms, width=excluded.width, height=excluded.height,
@@ -201,15 +205,6 @@ export const makeIdentityResolverWithHooks = Effect.fn("AttachmentLibrary.makeId
     }) {
       yield* fullRefreshLock.withPermits(1)(
         Effect.gen(function* () {
-          if (options?.includeToolFiles) {
-            const toolFiles = yield* NodeSqliteClient.readOnly(sql<{ attachment_id: string }>`
-              ${visibleOccurrences(sql, { source: "agent" })}
-              SELECT DISTINCT attachment_id FROM eligible WHERE tool_output_json IS NOT NULL AND slot = 0`);
-            yield* Effect.forEach(toolFiles, (file) => refresh(file.attachment_id, false), {
-              concurrency: 4,
-              discard: true,
-            });
-          }
           const [revBefore] = yield* NodeSqliteClient.readOnly(
             sql<{
               projection_revision: number;
@@ -217,6 +212,32 @@ export const makeIdentityResolverWithHooks = Effect.fn("AttachmentLibrary.makeId
           );
           const dirStamp = options?.onlyUncached ? null : yield* observeAttachmentsDirStamp();
           const now = options?.onlyUncached ? null : yield* Clock.currentTimeMillis;
+          if (options?.includeToolFiles) {
+            const toolFullScan =
+              dirStamp !== null &&
+              now !== null &&
+              (lastToolFullRefresh === null ||
+                dirStamp !== lastToolFullRefresh.stamp ||
+                now - lastToolFullRefresh.at >= FULL_REFRESH_TTL_MS);
+            if (toolFullScan || revBefore?.projection_revision !== lastToolCheckRevision) {
+              const toolFiles = yield* NodeSqliteClient.readOnly(sql<{ attachment_id: string }>`
+                ${visibleOccurrences(sql, { source: "agent" })}
+                SELECT DISTINCT e.attachment_id FROM eligible e
+                WHERE e.tool_output_json IS NOT NULL AND e.slot = 0
+                ${
+                  toolFullScan
+                    ? sql``
+                    : sql`AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_attachment_identities i WHERE i.attachment_id = e.attachment_id)`
+                }`);
+              yield* Effect.forEach(toolFiles, (file) => refresh(file.attachment_id, false), {
+                concurrency: 4,
+                discard: true,
+              });
+              if (toolFullScan) lastToolFullRefresh = { stamp: dirStamp, at: now };
+              lastToolCheckRevision = revBefore?.projection_revision ?? null;
+            }
+          }
           const needsFullScan =
             !options?.onlyUncached &&
             (lastFullRefreshAtMs === null ||

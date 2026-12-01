@@ -7,6 +7,7 @@ import {
   type MessageId,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  type RunId,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -36,6 +37,7 @@ export type JumpTargetPhase =
 export interface JumpThreadSnapshot {
   readonly found: boolean;
   readonly hasMoreHistory: boolean;
+  readonly workAnchorId?: TurnItemId | undefined;
   readonly loadFailed?: true;
 }
 
@@ -88,7 +90,7 @@ function turnItemMatchesMomentTarget(
   }
 }
 
-export function timelineEntryMatchesMomentTarget(
+function timelineEntryMatchesMomentTarget(
   entry: TimelineEntry,
   target: AttachmentLibraryMomentTarget,
 ): boolean {
@@ -111,6 +113,19 @@ export function timelineEntryMatchesMomentTarget(
   }
 }
 
+export function findTimelineMomentEntry(
+  entries: ReadonlyArray<TimelineEntry>,
+  target: AttachmentLibraryMomentTarget,
+): TimelineEntry | undefined {
+  if (target.kind === "tool-output") {
+    const app = entries.find(
+      (entry) => entry.kind === "mcp-app" && entry.itemId === target.turnItemId,
+    );
+    if (app) return app;
+  }
+  return entries.find((entry) => timelineEntryMatchesMomentTarget(entry, target));
+}
+
 function throughEntryIdForTarget(target: AttachmentLibraryMomentTarget): string {
   switch (target.kind) {
     case "message":
@@ -125,16 +140,16 @@ function throughEntryIdForTarget(target: AttachmentLibraryMomentTarget): string 
 async function loadJumpTargetHistory(input: {
   readonly signal: AbortSignal;
   readonly readThread: () => Promise<JumpThreadSnapshot | null>;
-  readonly loadThrough: () => Promise<HistoryPageResult>;
+  readonly loadThrough: (workAnchorId?: TurnItemId) => Promise<HistoryPageResult>;
 }): Promise<JumpHistoryOutcome> {
   for (let attempts = 0; ; attempts += 1) {
     const thread = await input.readThread();
     if (thread === null || input.signal.aborted) return { _tag: "aborted" };
     if (thread.loadFailed) return COULD_NOT_LOAD;
     if (thread.found) return { _tag: "found" };
-    if (!thread.hasMoreHistory) return UNAVAILABLE;
+    if (!thread.hasMoreHistory && thread.workAnchorId === undefined) return UNAVAILABLE;
     if (attempts >= MAX_JUMP_PAGES) return COULD_NOT_LOAD;
-    const result = await input.loadThrough();
+    const result = await input.loadThrough(thread.workAnchorId);
     if (input.signal.aborted) return { _tag: "aborted" };
     if (result._tag === "error") return COULD_NOT_LOAD;
     if (result._tag === "noop") return UNAVAILABLE;
@@ -148,9 +163,7 @@ export function resolveJumpTargetPhase(input: {
   readonly rows: ReadonlyArray<MessagesTimelineRow>;
 }): JumpTargetPhase {
   if (input.history._tag === "failed") return { _tag: "failed" };
-  const source = input.entries.find((entry) =>
-    timelineEntryMatchesMomentTarget(entry, input.target),
-  );
+  const source = findTimelineMomentEntry(input.entries, input.target);
   if (!source) return { _tag: "loading" };
 
   let row: MessagesTimelineRow | undefined;
@@ -209,9 +222,23 @@ function jumpThreadSnapshot(input: {
   const found = input.thread.visibleTurnItems.some(({ item }) =>
     turnItemMatchesMomentTarget(item, input.target),
   );
+  const work = input.target.kind === "tool-output" ? input.target.work : undefined;
+  // An omitted item can be inside the current window even when there is no older history.
+  const anchor =
+    found || work === undefined
+      ? undefined
+      : input.thread.visibleTurnItems.findLast(
+          ({ sourceThreadId, item }) =>
+            sourceThreadId === work.sourceThreadId &&
+            item.runId === work.runId &&
+            item.deferredWork !== undefined &&
+            item.ordinal <= work.ordinal &&
+            work.ordinal <= item.deferredWork.lastOrdinal,
+        );
   return {
     found,
     hasMoreHistory: input.history.hasMoreHistory,
+    workAnchorId: anchor?.sourceItemId,
   };
 }
 
@@ -249,6 +276,9 @@ interface JumpHistoryKey {
   readonly messageId: MessageId | undefined;
   readonly turnItemId: TurnItemId | undefined;
   readonly questionId: string | undefined;
+  readonly workSourceThreadId: ThreadId | undefined;
+  readonly workRunId: RunId | undefined;
+  readonly workOrdinal: number | undefined;
   readonly attachmentId: ChatAttachmentId | undefined;
 }
 
@@ -273,7 +303,21 @@ function momentTargetFromKey(key: JumpHistoryKey): AttachmentLibraryMomentTarget
     case "tool-output":
       return key.turnItemId === undefined
         ? null
-        : { kind: "tool-output", turnItemId: key.turnItemId };
+        : {
+            kind: "tool-output",
+            turnItemId: key.turnItemId,
+            ...(key.workSourceThreadId !== undefined &&
+            key.workRunId !== undefined &&
+            key.workOrdinal !== undefined
+              ? {
+                  work: {
+                    sourceThreadId: key.workSourceThreadId,
+                    runId: key.workRunId,
+                    ordinal: key.workOrdinal,
+                  },
+                }
+              : {}),
+          };
     case "question-answer":
       return key.turnItemId === undefined ||
         key.questionId === undefined ||
@@ -312,11 +356,17 @@ const jumpHistoryAtom = Atom.family((key: JumpHistoryKey) => {
     void loadJumpTargetHistory({
       signal: controller.signal,
       readThread: () => waitForSettledThread(get.registry, settledThreadAtom, controller.signal),
-      loadThrough: async () => {
+      loadThrough: async (workAnchorId) => {
         const result = await runAtomCommand(
           get.registry,
           threadEnvironment.loadEarlierHistory,
-          { environmentId: key.environmentId, input: { threadId: key.threadId, throughEntryId } },
+          {
+            environmentId: key.environmentId,
+            input: {
+              threadId: key.threadId,
+              ...(workAnchorId === undefined ? { throughEntryId } : { workAnchorId }),
+            },
+          },
           { label: HISTORY_COMMAND_LABEL, reportFailure: false },
         );
         return result._tag === "Success"
@@ -343,6 +393,7 @@ const NO_JUMP_HISTORY_ATOM = Atom.make<JumpTargetHistory>({ _tag: "loading" });
 export function useThreadMessageJumpHistory(
   request: ThreadMessageJumpRequest | null,
 ): JumpTargetHistory {
+  const work = request?.target.kind === "tool-output" ? request.target.work : undefined;
   return useAtomValue(
     request === null
       ? NO_JUMP_HISTORY_ATOM
@@ -353,6 +404,9 @@ export function useThreadMessageJumpHistory(
           targetKind: request.target.kind,
           messageId: request.target.kind === "message" ? request.target.messageId : undefined,
           turnItemId: request.target.kind !== "message" ? request.target.turnItemId : undefined,
+          workSourceThreadId: work?.sourceThreadId,
+          workRunId: work?.runId,
+          workOrdinal: work?.ordinal,
           questionId:
             request.target.kind === "question-answer" ? request.target.questionId : undefined,
           attachmentId:

@@ -5233,12 +5233,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         completedAt: now,
         updatedAt: now,
       };
-      const writeSecondItem = (item: OrchestrationV2TurnItem) =>
+      const writeItem = (item: OrchestrationV2TurnItem) =>
         projectionStore.apply({
-          id: EventId.make(`event:bounded-sql-history:item-2:${item.type}`),
+          id: EventId.make(`event:bounded-sql-history:${item.id}:${item.type}`),
           type: "turn-item.updated",
           threadId,
-          runId: secondItem.runId ?? undefined,
+          runId: item.runId ?? undefined,
           driver,
           occurredAt: now,
           payload: item,
@@ -5248,27 +5248,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         { toolName: "mcp__t3_code__delegate_task" },
         { toolName: "mcp__docs__search", output: { next: "Delegate-Task" } },
         { toolName: "view_image", viewedImagePath: "/repo/screenshot.png" },
-        {
-          toolName: "browser.take_screenshot",
-          output: { type: "image", mimeType: "image/png", data: "YWJj" },
-        },
         { toolName: "mcp__docs__chart", output: { [MCP_APP_OUTPUT_KEY]: { uri: "ui://chart" } } },
         { toolName: "mcp__t3-code__send_to_user" },
         // OpenCode Code Mode reports a nested send_to_user call as one `execute` item.
         { toolName: "execute", output: JSON.stringify({ sentMessage: "Draft" }) },
       ]) {
-        yield* writeSecondItem({
+        yield* writeItem({
           ...secondItem,
           type: "dynamic_tool",
           input: {},
           ...inline,
         });
-        assert.deepStrictEqual(
-          yield* sql`SELECT mime_type, slot FROM orchestration_v2_projection_tool_attachments WHERE turn_item_id = ${secondItemId}`,
-          inline.toolName === "browser.take_screenshot"
-            ? [{ mime_type: "image/png", slot: 0 }]
-            : [],
-        );
         const window = yield* projectionStore.getThreadSnapshotWindow(threadId, {
           rowLimit: sqlPageLimit,
           userTurnLimit: 10,
@@ -5306,6 +5296,67 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.lengthOf(payloadScans, 1);
         assert.include(payloadScans[0], "item.run_id IS json_extract(wanted.value, '$.id')");
       }
+      const screenshot = { type: "image", mimeType: "image/png", data: "YWJj" };
+      const fourthItemId = TurnItemId.make("turn-item:bounded-sql-history:4");
+      const fourthItem = (yield* projectionStore.getTurnItem({ threadId, itemId: fourthItemId }))!;
+      const screenshotItem = {
+        ...secondItem,
+        id: fourthItemId,
+        ordinal: fourthItem.ordinal,
+        runId: fourthItem.runId,
+        type: "dynamic_tool" as const,
+        toolName: "browser.take_screenshot",
+        input: {},
+        output: screenshot,
+      };
+      yield* writeItem(screenshotItem);
+      assert.deepStrictEqual(
+        yield* sql`SELECT mime_type, slot FROM orchestration_v2_projection_tool_attachments
+          WHERE turn_item_id = ${fourthItemId}`,
+        [{ mime_type: "image/png", slot: 0 }],
+      );
+      const screenshotWindow = yield* projectionStore.getThreadSnapshotWindow(threadId, {
+        rowLimit: sqlPageLimit,
+        userTurnLimit: 10,
+        deferWork: true,
+      });
+      assert.isFalse(
+        screenshotWindow.projection.visibleTurnItems.some(
+          (row) => row.sourceItemId === fourthItemId,
+        ),
+      );
+      const workAnchor = screenshotWindow.projection.visibleTurnItems.find(
+        (row) => row.item.deferredWork,
+      )!;
+      let screenshotCursor: string | null = workAnchor.item.deferredWork!.cursor;
+      for (let pages = 0; screenshotCursor !== null; pages += 1) {
+        assert.isBelow(pages, 20);
+        const page: OrchestrationV2ThreadHistoryPage = yield* historyPage(
+          threadId,
+          screenshotCursor,
+          workAnchor.sourceItemId,
+          false,
+          "work",
+        );
+        const item = page.items.find((row) => row.sourceItemId === fourthItemId)?.item;
+        if (item?.type === "dynamic_tool") {
+          assert.strictEqual(item.toolName, "browser.take_screenshot");
+          assert.isTrue(item.outputOmitted);
+          break;
+        }
+        screenshotCursor = page.nextCursor;
+      }
+      assert.isNotNull(screenshotCursor);
+      yield* writeItem({
+        ...screenshotItem,
+        toolName: "mcp__filesystem__read_media_file",
+      });
+      assert.deepStrictEqual(
+        yield* sql`SELECT slot FROM orchestration_v2_projection_tool_attachments
+        WHERE turn_item_id = ${fourthItemId}`,
+        [],
+      );
+      yield* writeItem(fourthItem);
       // Until its run is scanned, a cursor on inline output is hidden inside a work group.
       yield* sql`UPDATE orchestration_v2_projection_turn_items SET type = 'dynamic_tool',
         payload_json = json_set(payload_json, '$.type', 'dynamic_tool', '$.toolName', 't3-code.delegate_task'),
@@ -5392,7 +5443,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* sql`UPDATE orchestration_v2_projection_turn_items SET type = 'command_execution',
         payload_json = json_set(payload_json, '$.type', 'command_execution'), inline_work_output = 0
         WHERE thread_id = ${threadId} AND ordinal IN (4, 720)`;
-      yield* writeSecondItem({
+      yield* writeItem({
         ...secondItem,
         type: "command_execution",
         input: "echo 2",

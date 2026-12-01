@@ -140,7 +140,7 @@ export const visibleOccurrences = (
       LEFT JOIN orchestration_v2_projection_messages m ON m.message_id = a.message_id
       WHERE ${
         source === "agent"
-          ? sql`a.turn_item_id IS NULL AND (m.role = 'assistant' OR m.payload_json ->> '$.createdBy' IS 'agent')`
+          ? sql`a.turn_item_id IS NULL AND (m.role = 'assistant' OR (m.role = 'user' AND m.payload_json ->> '$.createdBy' IS 'agent'))`
           : sql`a.turn_item_id IS NOT NULL OR (m.role = 'user' AND m.payload_json ->> '$.createdBy' IS NOT 'agent')`
       }`
     }`;
@@ -149,6 +149,52 @@ export const visibleOccurrences = (
       attachment_id, attachment_type, name, mime_type, size_bytes, turn_item_id,
       NULL AS question_id, NULL AS qa_request_id, tool_output_json
     FROM orchestration_v2_projection_tool_attachments`;
+  const visible = (occurrences: Statement.Fragment) => sql`
+    SELECT a.message_id, a.slot, a.thread_id, a.run_id, a.created_at, a.attachment_id,
+      a.attachment_type, a.name, a.mime_type, a.turn_item_id, a.question_id,
+      a.qa_request_id, a.tool_output_json, d.*,
+      CASE WHEN a.tool_output_json IS NOT NULL THEN 'tool:' || a.attachment_id
+        ELSE COALESCE('sha256:' || i.sha256, 'id:' || a.attachment_id) END AS group_key,
+      CASE WHEN a.tool_output_json IS NOT NULL AND a.slot = 0 THEN COALESCE(i.actual_size_bytes, 0)
+        ELSE a.size_bytes END AS size_bytes,
+      i.width, i.height, (COALESCE(i.state = 'verified', 0) OR (a.tool_output_json IS NOT NULL AND a.slot > 0)) AS available,
+      (a.attachment_type = 'image' OR (a.attachment_type = 'file' AND (
+        ${sql.literal(normalizedMime)} LIKE 'image/%' OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
+          AND (${sql.literal(genericImageName)}))))) AS is_image,
+      (a.attachment_type = 'file' AND (
+        (${sql.literal(normalizedMime)} LIKE 'video/%' AND ${sql.literal(normalizedMime)} NOT IN (SELECT value FROM json_each(${genericMimeTypes})))
+        OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
+          AND (${sql.literal(genericVideoName)})))) AS is_video,
+      (a.attachment_type = 'file' AND (
+        ${sql.literal(normalizedMime)} LIKE 'audio/%' OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
+          AND (${sql.literal(genericAudioName)})))) AS is_audio
+    FROM sources s JOIN destinations d USING(display_id)
+    ${source === "agent" ? sql`CROSS JOIN` : sql`JOIN`} (${occurrences}) a ON a.thread_id = s.source_id
+    LEFT JOIN orchestration_v2_attachment_identities i ON i.attachment_id = a.attachment_id
+      AND (a.tool_output_json IS NULL OR a.slot = 0)
+    LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = a.run_id AND r.thread_id = a.thread_id
+    LEFT JOIN orchestration_v2_projection_threads child ON child.thread_id = s.child_id
+    LEFT JOIN orchestration_v2_projection_runs cutoff ON cutoff.run_id = child.payload_json ->> '$.forkedFrom.runId'
+    WHERE (a.qa_request_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_message_attachments async_att
+      WHERE async_att.thread_id = a.thread_id
+        AND async_att.message_id = 'async-answer:' || a.qa_request_id
+    )) AND (a.turn_item_id IS NOT NULL OR r.status IS NULL OR r.status NOT IN ('cancelled','queued') OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items item
+      WHERE item.thread_id=a.thread_id AND item.run_id=a.run_id
+        AND item.type IN ('user_message','assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json,'$.messageId') = +a.message_id
+        AND (item.payload_json ->> '$.inputIntent' IS NOT 'queued_turn'
+          OR (r.status <> 'queued' AND r.payload_json ->> '$.startedAt' IS NOT NULL))
+    )) AND CASE WHEN s.child_id IS NULL THEN r.status IS NOT 'rolled_back'
+      WHEN a.run_id IS NULL THEN EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads src WHERE src.thread_id = s.source_id
+          AND src.payload_json ->> '$.historyOrigin' = 'v1_import')
+      ELSE r.ordinal <= cutoff.ordinal AND CASE WHEN child.fork_run_ids_json IS NULL
+        THEN NOT coalesce(r.status = 'rolled_back' AND julianday(r.completed_at) < julianday(child.created_at),0)
+        ELSE a.run_id IN (SELECT value FROM json_each(child.fork_run_ids_json)) END END
+
+  `;
   return sql`
   WITH RECURSIVE ${
     enforceDelegatedVisibility
@@ -230,53 +276,9 @@ export const visibleOccurrences = (
     JOIN orchestration_v2_projection_runs cutoff ON cutoff.run_id = t.payload_json ->> '$.forkedFrom.runId'
       AND cutoff.thread_id = t.payload_json ->> '$.forkedFrom.threadId'
     WHERE t.payload_json ->> '$.forkedFrom.type' = 'run' AND t.payload_json ->> '$.lineage.sideChat' IS NOT 1
-  ), occurrences AS NOT MATERIALIZED (
-    ${messageOccurrences}
-    ${source === "agent" ? sql`UNION ALL ${toolOccurrences}` : sql``}
   ), visible AS (
-    SELECT a.message_id, a.slot, a.thread_id, a.run_id, a.created_at, a.attachment_id,
-      a.attachment_type, a.name, a.mime_type, a.turn_item_id, a.question_id,
-      a.qa_request_id, a.tool_output_json, d.*,
-      CASE WHEN a.tool_output_json IS NOT NULL THEN 'tool:' || a.attachment_id
-        ELSE COALESCE('sha256:' || i.sha256, 'id:' || a.attachment_id) END AS group_key,
-      CASE WHEN a.tool_output_json IS NOT NULL AND a.slot = 0 THEN COALESCE(i.actual_size_bytes, 0)
-        ELSE a.size_bytes END AS size_bytes,
-      i.width, i.height, (COALESCE(i.state = 'verified', 0) OR (a.tool_output_json IS NOT NULL AND a.slot > 0)) AS available,
-      (a.attachment_type = 'image' OR (a.attachment_type = 'file' AND (
-        ${sql.literal(normalizedMime)} LIKE 'image/%' OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
-          AND (${sql.literal(genericImageName)}))))) AS is_image,
-      (a.attachment_type = 'file' AND (
-        (${sql.literal(normalizedMime)} LIKE 'video/%' AND ${sql.literal(normalizedMime)} NOT IN (SELECT value FROM json_each(${genericMimeTypes})))
-        OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
-          AND (${sql.literal(genericVideoName)})))) AS is_video,
-      (a.attachment_type = 'file' AND (
-        ${sql.literal(normalizedMime)} LIKE 'audio/%' OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
-          AND (${sql.literal(genericAudioName)})))) AS is_audio
-    FROM sources s JOIN destinations d USING(display_id)
-    JOIN occurrences a ON a.thread_id = s.source_id
-    LEFT JOIN orchestration_v2_attachment_identities i ON i.attachment_id = a.attachment_id
-      AND (a.tool_output_json IS NULL OR a.slot = 0)
-    LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = a.run_id AND r.thread_id = a.thread_id
-    LEFT JOIN orchestration_v2_projection_threads child ON child.thread_id = s.child_id
-    LEFT JOIN orchestration_v2_projection_runs cutoff ON cutoff.run_id = child.payload_json ->> '$.forkedFrom.runId'
-    WHERE (a.qa_request_id IS NULL OR NOT EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_message_attachments async_att
-      WHERE async_att.thread_id = a.thread_id
-        AND async_att.message_id = 'async-answer:' || a.qa_request_id
-    )) AND (a.turn_item_id IS NOT NULL OR r.status IS NULL OR r.status NOT IN ('cancelled','queued') OR EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_turn_items item
-      WHERE item.thread_id=a.thread_id AND item.run_id=a.run_id
-        AND item.type IN ('user_message','assistant_message') AND json_valid(item.payload_json)
-        AND json_extract(item.payload_json,'$.messageId') = +a.message_id
-        AND (item.payload_json ->> '$.inputIntent' IS NOT 'queued_turn'
-          OR (r.status <> 'queued' AND r.payload_json ->> '$.startedAt' IS NOT NULL))
-    )) AND CASE WHEN s.child_id IS NULL THEN r.status IS NOT 'rolled_back'
-      WHEN a.run_id IS NULL THEN EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_threads src WHERE src.thread_id = s.source_id
-          AND src.payload_json ->> '$.historyOrigin' = 'v1_import')
-      ELSE r.ordinal <= cutoff.ordinal AND CASE WHEN child.fork_run_ids_json IS NULL
-        THEN NOT coalesce(r.status = 'rolled_back' AND julianday(r.completed_at) < julianday(child.created_at),0)
-        ELSE a.run_id IN (SELECT value FROM json_each(child.fork_run_ids_json)) END END
+    ${visible(messageOccurrences)}
+    ${source === "agent" ? sql`UNION ALL ${visible(toolOccurrences)}` : sql``}
   ), eligible AS (
     SELECT * FROM visible ${
       input.kind === "images"

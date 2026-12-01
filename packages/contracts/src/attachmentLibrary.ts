@@ -5,6 +5,7 @@ import {
   NonNegativeInt,
   PositiveInt,
   ProjectId,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
   TrimmedString,
@@ -54,7 +55,13 @@ export const AttachmentLibraryMomentTarget = Schema.Union([
     turnItemId: TurnItemId,
     attachmentId: Schema.optionalKey(ChatAttachmentId),
   }),
-  Schema.Struct({ kind: Schema.Literal("tool-output"), turnItemId: TurnItemId }),
+  Schema.Struct({
+    kind: Schema.Literal("tool-output"),
+    turnItemId: TurnItemId,
+    work: Schema.optionalKey(
+      Schema.Struct({ sourceThreadId: ThreadId, runId: RunId, ordinal: NonNegativeInt }),
+    ),
+  }),
   Schema.Struct({
     kind: Schema.Literal("question-answer"),
     turnItemId: TurnItemId,

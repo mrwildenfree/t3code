@@ -8,6 +8,7 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ThreadHistoryPage,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -20,6 +21,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -55,6 +57,7 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
+const encodeHistoryPage = Schema.encodeSync(OrchestrationV2ThreadHistoryPage);
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
 const SAMPLE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -846,7 +849,12 @@ describe("threadMessageJump", () => {
   });
 });
 
-it("reveals and highlights the producing tool when work is hidden", async () => {
+it.each([
+  { outputKind: "screenshot", deferred: false },
+  { outputKind: "deferred screenshot", deferred: true },
+  { outputKind: "MCP app", deferred: false },
+  { outputKind: "HTML render", deferred: false },
+])("jumps to the producing $outputKind when work is hidden", async ({ outputKind, deferred }) => {
   await using _cleanup = jumpTestScope();
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -854,9 +862,12 @@ it("reveals and highlights the producing tool when work is hidden", async () => 
     toolCallVisibility: "zen",
   });
 
-  const threadId = ThreadId.make("thread-tool-jump");
+  const threadId = ThreadId.make(
+    `thread-tool-jump-${outputKind.toLowerCase().replaceAll(" ", "-")}`,
+  );
   const [user, reply] = makeTurnPair(threadId, 0);
-  const toolId = TurnItemId.make("tool-screenshot");
+  const toolId = TurnItemId.make(`${threadId}:output`);
+  const assetId = `${threadId}-00000000-0000-4000-8000-000000000001-html`;
   const tool: OrchestrationV2TurnItem = {
     id: toolId,
     threadId,
@@ -866,32 +877,90 @@ it("reveals and highlights the producing tool when work is hidden", async () => 
     providerTurnId: null,
     nativeItemRef: null,
     parentItemId: null,
-    ordinal: 1,
+    ordinal: 2,
     status: "completed",
-    title: "Take screenshot",
+    title: "Create output",
     startedAt: AT,
     completedAt: AT,
     updatedAt: AT,
     type: "dynamic_tool",
-    toolName: "browser.take_screenshot",
+    toolName:
+      outputKind === "HTML render"
+        ? "t3-code.html_render"
+        : outputKind === "MCP app"
+          ? "mcp__docs__chart"
+          : "browser.take_screenshot",
     input: {},
-    output: { type: "image", mimeType: "image/png", data: SAMPLE_PNG_BASE64 },
+    output:
+      outputKind === "HTML render"
+        ? { htmlRender: { attachmentId: assetId, title: "Report", height: 420 } }
+        : outputKind === "MCP app"
+          ? {
+              t3McpApp: {
+                attachmentId: assetId,
+                server: "docs",
+                tool: "chart",
+                resourceUri: "ui://docs/chart",
+              },
+            }
+          : { type: "image", mimeType: "image/png", data: SAMPLE_PNG_BASE64 },
   };
+  const anchorId = TurnItemId.make(`${threadId}:anchor`);
+  const anchor = {
+    ...tool,
+    id: anchorId,
+    ordinal: 1,
+    output: { content: "earlier work" },
+    deferredWork: { cursor: "work-page", itemCount: 50, lastOrdinal: 2 },
+  };
+  const workRequests: URL[] = [];
   using _env = installFakeEnvironment(
     [
       {
         id: threadId,
         title: "Screenshot thread",
         runs: [],
-        items: [user!, tool, { ...reply!, ordinal: 2 }],
+        items: [user!, deferred ? anchor : tool, { ...reply!, ordinal: 3 }],
       },
     ],
-    { acceptCommands: true, attachmentLibrary: true },
+    {
+      acceptCommands: true,
+      attachmentLibrary: true,
+      onFetch: (url) => {
+        if (!url.pathname.endsWith("/history")) return null;
+        workRequests.push(url);
+        return Response.json(
+          encodeHistoryPage({
+            snapshotSequence: 0,
+            items: [
+              {
+                item: tool,
+                sourceItemId: tool.id,
+                sourceThreadId: threadId,
+                position: 2,
+                visibility: "local",
+              },
+            ],
+            nextCursor: null,
+            hasMoreHistory: false,
+          }),
+        );
+      },
+    },
+  );
+  using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+    Effect.succeed({ relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 }),
   );
   requestThreadMessageJump({
     environmentId: ENVIRONMENT_ID,
     threadId,
-    target: { kind: "tool-output", turnItemId: toolId },
+    target: {
+      kind: "tool-output",
+      turnItemId: toolId,
+      ...(deferred
+        ? { work: { sourceThreadId: threadId, runId: user!.runId!, ordinal: tool.ordinal } }
+        : {}),
+    },
   });
 
   const router = getRouter(
@@ -901,10 +970,17 @@ it("reveals and highlights the producing tool when work is hidden", async () => 
   await using screen = await render(<AppRoot router={router} />, { router: false });
   await vi.waitFor(
     () => {
-      const row = screen.container.querySelector(`[data-timeline-row-id="${toolId}"]`);
+      const rowId = outputKind === "MCP app" ? `mcp-app:${toolId}` : toolId;
+      const row = screen.container.querySelector(`[data-timeline-row-id="${rowId}"]`);
       expect(row?.getAttribute("data-jump-highlighted")).toBe("true");
-      expect(row?.querySelector(`[data-work-entry-id="${toolId}"]`)).not.toBeNull();
     },
     { timeout: 10_000 },
   );
+  if (deferred) {
+    expect(workRequests.map((url) => Object.fromEntries(url.searchParams))).toEqual([
+      { cursor: "work-page", compactIds: "1", view: "work", throughEntryId: anchorId },
+    ]);
+  } else {
+    expect(workRequests).toHaveLength(0);
+  }
 });

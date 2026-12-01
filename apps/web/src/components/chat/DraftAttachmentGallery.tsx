@@ -62,11 +62,6 @@ export function DraftAttachmentGallery({
           scrollRoot={scrollRoot}
           onFilterStateChange={setDraftFilters}
           onHasAnyUploadsChange={handleHasAnyChange}
-          headerLeading={
-            <h2 className="text-xs font-medium tracking-wide text-muted-foreground">
-              <T>Recent uploads</T>
-            </h2>
-          }
           headerActions={
             <>
               <Button

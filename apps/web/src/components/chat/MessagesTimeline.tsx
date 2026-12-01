@@ -86,7 +86,7 @@ import {
 } from "./threadMessageJumpStore";
 import {
   resolveJumpTargetPhase,
-  timelineEntryMatchesMomentTarget,
+  findTimelineMomentEntry,
   useThreadMessageJumpHistory,
 } from "./threadMessageJumpProcedure";
 import { useThreadMessageJump } from "./useThreadMessageJump";
@@ -705,7 +705,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   if (!jumpRequest && jumpExpandedFor !== null) setJumpExpandedFor(null);
   const jumpEntry =
     jumpRequest && jumpExpandedFor !== jumpRequest.requestId && jumpHistory._tag !== "failed"
-      ? timelineEntries.find((entry) => timelineEntryMatchesMomentTarget(entry, jumpRequest.target))
+      ? findTimelineMomentEntry(timelineEntries, jumpRequest.target)
       : undefined;
   if (jumpRequest && jumpEntry) {
     const jumpRunId = (
