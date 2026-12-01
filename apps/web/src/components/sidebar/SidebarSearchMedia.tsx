@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
-import { attachmentLibraryFilters } from "@t3tools/client-runtime/state/attachment-library";
+import {
+  attachmentLibraryFilters,
+  attachmentLibraryMediaKind,
+} from "@t3tools/client-runtime/state/attachment-library";
 import type {
   AttachmentLibraryGroupItem,
   AttachmentLibraryKind,
@@ -9,6 +12,7 @@ import type {
   ProjectId,
   ScopedProjectRef,
 } from "@t3tools/contracts";
+import { fileIconPathForMimeType } from "@t3tools/shared/mediaPreview";
 import { T, useGT } from "gt-react";
 import { FilmIcon, ImageIcon, Volume2Icon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
@@ -215,8 +219,10 @@ function SidebarSearchMediaTile({
   const previewSrc = assetState._tag === "Success" ? assetState.url : null;
   const imageFailed =
     assetState._tag === "Failure" || (previewSrc !== null && imageErrorSrc === previewSrc);
-  const isVideo = !item.isImage && item.mimeType.startsWith("video/");
-  const isAudio = !item.isImage && item.mimeType.startsWith("audio/");
+  const mediaKind = attachmentLibraryMediaKind(item);
+  const isImage = mediaKind === "image";
+  const isVideo = mediaKind === "video";
+  const isAudio = mediaKind === "audio";
 
   const ariaLabel = gt(
     "{name} ({threads, plural, one {{threads} thread} other {{threads} threads}})",
@@ -244,7 +250,7 @@ function SidebarSearchMediaTile({
         />
       }
     >
-      {item.isImage && item.fileAvailable && previewSrc && !imageFailed ? (
+      {isImage && item.fileAvailable && previewSrc && !imageFailed ? (
         <AttachmentImage
           src={previewSrc}
           name={item.name}
@@ -255,19 +261,24 @@ function SidebarSearchMediaTile({
           onError={() => setImageErrorSrc(previewSrc)}
           className="size-full object-cover transition-transform duration-150 ease-out group-hover:scale-[1.03] motion-reduce:transform-none"
         />
-      ) : item.isImage && item.fileAvailable && !imageFailed ? (
+      ) : isImage && item.fileAvailable && !imageFailed ? (
         <Skeleton className="size-full" />
       ) : (
-        <div className="flex size-full flex-col items-center justify-center gap-1 px-1">
+        <div
+          className={cn(
+            "flex size-full flex-col items-center justify-center gap-1 px-1",
+            !item.fileAvailable && "opacity-60",
+          )}
+        >
           {isVideo ? (
             <FilmIcon className="size-4 shrink-0 text-muted-foreground" />
           ) : isAudio ? (
             <Volume2Icon className="size-4 shrink-0 text-muted-foreground" />
-          ) : item.isImage ? (
+          ) : isImage ? (
             <ImageIcon className="size-4 shrink-0 text-muted-foreground/70" />
           ) : (
             <PierreEntryIcon
-              pathValue={item.name}
+              pathValue={fileIconPathForMimeType(item.name, item.mimeType)}
               kind="file"
               theme={resolvedTheme}
               className="size-4 shrink-0"
@@ -288,7 +299,7 @@ function SidebarSearchMediaTile({
   );
 }
 
-export function SidebarSearchImageDropdown({
+export function SidebarSearchMediaDropdown({
   mediaScope,
   open,
   anchorRef,
@@ -307,7 +318,7 @@ export function SidebarSearchImageDropdown({
   if (!mediaScope) return null;
 
   return (
-    <SidebarSearchImageDropdownContent
+    <SidebarSearchMediaDropdownContent
       environmentId={mediaScope.environmentId}
       projectId={mediaScope.projectId}
       open={open}
@@ -320,7 +331,7 @@ export function SidebarSearchImageDropdown({
   );
 }
 
-function SidebarSearchImageDropdownContent({
+function SidebarSearchMediaDropdownContent({
   environmentId,
   projectId,
   open,
@@ -342,7 +353,7 @@ function SidebarSearchImageDropdownContent({
   const { result, hiddenTags } = useSidebarSearchAttachments({
     environmentId,
     projectId,
-    kind: "images",
+    kind: "all",
     query: "",
     enabled: open,
     keepResultWhenKeyUnchanged: true,
@@ -370,7 +381,7 @@ function SidebarSearchImageDropdownContent({
     openMediaGallery({
       environmentId,
       initialProjectId: projectId,
-      initialKind: "images",
+      initialKind: "all",
     });
   };
 
@@ -405,15 +416,15 @@ function SidebarSearchImageDropdownContent({
         padding="none"
         initialFocus={false}
         finalFocus={false}
-        aria-label={gt("Recent images")}
-        data-sidebar-search-image-dropdown="true"
+        aria-label={gt("Recent uploads")}
+        data-sidebar-search-media-dropdown="true"
         className="w-(--anchor-width) min-w-58 max-w-80 overflow-hidden"
       >
         <div className="flex flex-col gap-2 p-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-baseline gap-1.5">
               <span className="text-2xs font-medium text-muted-foreground">
-                <T>Recent images</T>
+                <T>Recent uploads</T>
               </span>
               <span className="text-3xs tabular-nums text-muted-foreground/75">
                 {result?.totalCount ?? items.length}

@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { attachmentLibraryFileLabel } from "@t3tools/client-runtime/state/attachment-library";
+import {
+  attachmentLibraryFileLabel,
+  attachmentLibraryMediaKind,
+} from "@t3tools/client-runtime/state/attachment-library";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -8,6 +11,8 @@ import {
   type AttachmentLibraryUsage,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import { filePreviewKind } from "@t3tools/shared/filePreview";
+import { fileIconPathForMimeType } from "@t3tools/shared/mediaPreview";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -40,6 +45,7 @@ import { orchestrationEnvironment } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { AttachmentFilePreview } from "../files/AttachmentFilePreview";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { downloadMedia } from "../media/mediaContent";
@@ -199,6 +205,8 @@ function AttachmentPreviewStage({
   const gt = useGT();
   const { resolvedTheme } = useTheme();
   const [imageErrorSrc, setImageErrorSrc] = useState<string | null>(null);
+  const mediaKind = attachmentLibraryMediaKind(item);
+  const previewKind = mediaKind === "file" ? filePreviewKind(item) : null;
   const inlineResource = item.fileAvailable
     ? ({
         _tag: "attachment",
@@ -209,19 +217,15 @@ function AttachmentPreviewStage({
       } as const)
     : null;
   const assetState = useAssetUrlState(
-    item.fileAvailable && (item.isImage || item.mimeType.startsWith("video/"))
-      ? environmentId
-      : null,
+    item.fileAvailable && (mediaKind === "image" || mediaKind === "video") ? environmentId : null,
     inlineResource,
   );
   const refreshUrl = useAssetUrlRefresh(environmentId, inlineResource);
   const assetUrl = assetState._tag === "Success" ? assetState.url : null;
-  const isVideo = !item.isImage && item.mimeType.startsWith("video/");
-  const isAudio = !item.isImage && item.mimeType.startsWith("audio/");
 
   if (!item.fileAvailable) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-muted-foreground">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-muted-foreground">
         <ImageOffIcon className="size-8 opacity-70" />
         <p className="text-sm font-medium text-foreground">
           <T>Attachment file is no longer on disk</T>
@@ -233,12 +237,12 @@ function AttachmentPreviewStage({
     );
   }
 
-  if (item.isImage) {
+  if (mediaKind === "image") {
     const failed =
       assetState._tag === "Failure" || (assetUrl !== null && imageErrorSrc === assetUrl);
     if (failed) {
       return (
-        <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-muted-foreground">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-muted-foreground">
           <ImageOffIcon className="size-7 opacity-70" />
           <p className="text-xs">
             <T>Could not load preview</T>
@@ -250,7 +254,11 @@ function AttachmentPreviewStage({
       );
     }
     if (!assetUrl) {
-      return <Skeleton className="h-48 w-64" />;
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+          <Skeleton className="h-48 w-64" />
+        </div>
+      );
     }
     return (
       <button
@@ -268,7 +276,7 @@ function AttachmentPreviewStage({
             ],
           })
         }
-        className="flex size-full cursor-zoom-in items-center justify-center p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        className="flex min-h-0 w-full flex-1 cursor-zoom-in items-center justify-center p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
         <AttachmentImage
           name={item.name}
@@ -282,16 +290,16 @@ function AttachmentPreviewStage({
     );
   }
 
-  if (isVideo) {
+  if (mediaKind === "video") {
     return (
-      <div className="flex size-full items-center justify-center p-3">
+      <div className="flex min-h-0 flex-1 items-center justify-center p-3">
         <MediaVideoPlayer
           src={assetUrl}
           sourceFailed={assetState._tag === "Failure"}
           label={item.name}
           preload="metadata"
-          className="max-h-full w-full"
-          videoClassName="max-h-[min(46dvh,24rem)] w-full rounded-lg object-contain"
+          className="flex max-h-full w-full items-center justify-center"
+          videoClassName="max-h-full w-full rounded-lg object-contain"
           stateClassName="flex h-48 w-full flex-col items-center justify-center gap-2 rounded-lg bg-black/90 p-4 text-white"
           onRetry={refreshUrl}
         />
@@ -299,9 +307,9 @@ function AttachmentPreviewStage({
     );
   }
 
-  if (isAudio) {
+  if (mediaKind === "audio") {
     return (
-      <div className="flex size-full flex-col items-center justify-center gap-3 p-6">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6">
         <InlineAudioPreview
           name={item.name}
           variant="bubble"
@@ -318,15 +326,40 @@ function AttachmentPreviewStage({
     );
   }
 
+  if (previewKind !== null && previewKind !== "unsupported") {
+    return (
+      <div
+        data-attachment-embedded-preview="true"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        <AttachmentFilePreview
+          key={`${environmentId}:${item.attachmentId}`}
+          name={item.name}
+          mimeType={item.mimeType}
+          sizeBytes={item.sizeBytes}
+          asset={{ environmentId, attachmentId: item.attachmentId }}
+          embedded
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="flex size-full flex-col items-center justify-center gap-2.5 px-6 text-center">
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
       <span className="flex size-12 items-center justify-center rounded-xl border border-border/70 bg-background/80 shadow-xs/5">
-        <PierreEntryIcon pathValue={item.name} kind="file" theme={resolvedTheme} />
+        <PierreEntryIcon
+          pathValue={fileIconPathForMimeType(item.name, item.mimeType)}
+          kind="file"
+          theme={resolvedTheme}
+        />
       </span>
       <div className="min-w-0 max-w-full space-y-0.5">
         <p className="truncate text-sm font-medium text-foreground">{item.name}</p>
         <p className="text-xs text-muted-foreground tabular-nums">
           {item.mimeType} · {formatBytes(item.sizeBytes)}
+        </p>
+        <p className="pt-1 text-2xs text-muted-foreground">
+          <T>Download to open in another app.</T>
         </p>
       </div>
     </div>
@@ -340,6 +373,16 @@ function handleInspectorStepKeyDown(
   if (expandedImageOpen) return;
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
   if (isEditableFocused()) return;
+  const active = document.activeElement;
+  if (
+    active instanceof HTMLElement &&
+    active.closest('[data-attachment-inspector="true"]') !== null &&
+    active.closest(
+      'video, audio, iframe, [role="slider"], [role="tab"], [role="treeitem"], [role="gridcell"]',
+    ) !== null
+  ) {
+    return;
+  }
   if (event.key === "ArrowLeft") {
     event.preventDefault();
     event.stopPropagation();
@@ -655,10 +698,7 @@ function AttachmentInspectorDialogContent({
     const targetName = displayItem.name;
     const targetMimeType = displayItem.mimeType;
     const targetSizeBytes = displayItem.sizeBytes;
-    const isInlineMedia =
-      displayItem.isImage ||
-      targetMimeType.startsWith("video/") ||
-      targetMimeType.startsWith("audio/");
+    const isInlineMedia = attachmentLibraryMediaKind(displayItem) !== "file";
     setDownloadingGroupKey(targetGroupKey);
     try {
       const url = await resolveFileAttachmentUrl({
@@ -751,7 +791,7 @@ function AttachmentInspectorDialogContent({
 
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 overflow-hidden md:grid-cols-[minmax(0,1.25fr)_minmax(20rem,1fr)]">
               <div className="flex min-h-0 flex-col gap-3">
-                <div className="flex h-[min(48dvh,25rem)] min-h-56 items-center justify-center overflow-hidden rounded-xl border border-border/70 bg-muted/25">
+                <div className="flex h-[min(44dvh,22rem)] min-h-56 w-full flex-col overflow-hidden rounded-xl border border-border/70 bg-muted/25 md:h-[min(54dvh,29rem)]">
                   <AttachmentPreviewStage
                     key={`${displayItem.groupKey}:${displayItem.attachmentId}`}
                     environmentId={environmentId}

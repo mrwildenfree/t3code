@@ -7,6 +7,11 @@ import type {
   TurnItemId,
 } from "@t3tools/contracts";
 import { GENERIC_MIME_TYPES } from "@t3tools/shared/image";
+import {
+  WORKSPACE_AUDIO_PREVIEW_EXTENSIONS,
+  WORKSPACE_IMAGE_PREVIEW_EXTENSIONS,
+} from "@t3tools/shared/mediaPreview";
+import { VIDEO_FILE_EXTENSIONS } from "@t3tools/shared/video";
 import type * as Statement from "effect/sql/Statement";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -19,6 +24,8 @@ export interface OccurrenceRow {
   group_key: string;
   available: number;
   is_image: number;
+  is_video: number;
+  is_audio: number;
   width: number | null;
   height: number | null;
   message_id: MessageId;
@@ -44,24 +51,17 @@ export type AttachmentLibraryFilterInput = Pick<
   readonly kind?: AttachmentLibraryListInput["kind"];
 };
 
-const extensions = [
-  "png",
-  "gif",
-  "jpeg",
-  "jpg",
-  "webp",
-  "svg",
-  "heic",
-  "heif",
-  "tif",
-  "tiff",
-  "avif",
-  "bmp",
-  "ico",
-];
-const genericMimeTypes = JSON.stringify([...GENERIC_MIME_TYPES]);
+const genericMimeTypes = JSON.stringify(["", ...GENERIC_MIME_TYPES]);
 const normalizedMime = "lower(trim(substr(a.mime_type,1,instr(a.mime_type || ';',';') - 1)))";
-const genericImageName = extensions.map((ext) => `lower(a.name) LIKE '%.${ext}'`).join(" OR ");
+const genericImageName = WORKSPACE_IMAGE_PREVIEW_EXTENSIONS.map(
+  (ext) => `lower(a.name) LIKE '%${ext}'`,
+).join(" OR ");
+const genericVideoName = VIDEO_FILE_EXTENSIONS.map((ext) => `lower(a.name) LIKE '%.${ext}'`).join(
+  " OR ",
+);
+const genericAudioName = WORKSPACE_AUDIO_PREVIEW_EXTENSIONS.map(
+  (ext) => `lower(a.name) LIKE '%${ext}'`,
+).join(" OR ");
 
 function normalizedHiddenTags(hiddenTags: ReadonlyArray<string> | undefined): string[] {
   if (!hiddenTags || hiddenTags.length === 0) return [];
@@ -121,7 +121,14 @@ export const visibleOccurrences = (
       i.width, i.height, COALESCE(i.state = 'verified', 0) AS available,
       (a.attachment_type = 'image' OR (a.attachment_type = 'file' AND (
         ${sql.literal(normalizedMime)} LIKE 'image/%' OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
-          AND (${sql.literal(genericImageName)}))))) AS is_image
+          AND (${sql.literal(genericImageName)}))))) AS is_image,
+      (a.attachment_type = 'file' AND (
+        (${sql.literal(normalizedMime)} LIKE 'video/%' AND ${sql.literal(normalizedMime)} NOT IN (SELECT value FROM json_each(${genericMimeTypes})))
+        OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
+          AND (${sql.literal(genericVideoName)})))) AS is_video,
+      (a.attachment_type = 'file' AND (
+        ${sql.literal(normalizedMime)} LIKE 'audio/%' OR (${sql.literal(normalizedMime)} IN (SELECT value FROM json_each(${genericMimeTypes}))
+          AND (${sql.literal(genericAudioName)})))) AS is_audio
     FROM sources s JOIN destinations d USING(display_id)
     JOIN orchestration_v2_projection_message_attachments a ON a.thread_id = s.source_id
     LEFT JOIN orchestration_v2_attachment_identities i USING(attachment_id)
@@ -147,7 +154,17 @@ export const visibleOccurrences = (
         THEN NOT coalesce(r.status = 'rolled_back' AND julianday(r.completed_at) < julianday(child.created_at),0)
         ELSE a.run_id IN (SELECT value FROM json_each(child.fork_run_ids_json)) END END
   ), eligible AS (
-    SELECT * FROM visible ${input.kind === "images" ? sql`WHERE is_image` : input.kind === "files" ? sql`WHERE NOT is_image` : sql``}
+    SELECT * FROM visible ${
+      input.kind === "images"
+        ? sql`WHERE is_image`
+        : input.kind === "video"
+          ? sql`WHERE is_video`
+          : input.kind === "audio"
+            ? sql`WHERE is_audio`
+            : input.kind === "files"
+              ? sql`WHERE NOT is_image AND NOT is_video AND NOT is_audio`
+              : sql``
+    }
   )`;
 };
 

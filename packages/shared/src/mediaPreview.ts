@@ -1,3 +1,4 @@
+import { GENERIC_MIME_TYPES } from "./image.ts";
 import { videoMimeType } from "./video.ts";
 
 const ICON_EXTENSION_BY_MIME_TYPE: Readonly<Record<string, string>> = {
@@ -65,9 +66,24 @@ const AUDIO_MIME_TYPE_BY_EXTENSION = new Map([
   [".weba", "audio/webm"],
 ]);
 
+export const WORKSPACE_AUDIO_PREVIEW_EXTENSIONS = Object.freeze([
+  ...AUDIO_MIME_TYPE_BY_EXTENSION.keys(),
+]);
+
 export function audioMimeTypeFromExtension(extension: string): string | null {
   if (!/^\.[a-z0-9-]+$/i.test(extension)) return null;
   return AUDIO_MIME_TYPE_BY_EXTENSION.get(extension.toLowerCase()) ?? null;
+}
+
+export function audioMimeType(attachment: {
+  readonly name: string;
+  readonly mimeType: string;
+}): string | null {
+  const mimeType = attachment.mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (mimeType.startsWith("audio/")) return mimeType;
+  if (mimeType !== "" && !GENERIC_MIME_TYPES.has(mimeType)) return null;
+  const dotIndex = attachment.name.lastIndexOf(".");
+  return dotIndex < 0 ? null : audioMimeTypeFromExtension(attachment.name.slice(dotIndex));
 }
 
 /** Classifies a literal filesystem extension, without URL decoding or suffix removal. */

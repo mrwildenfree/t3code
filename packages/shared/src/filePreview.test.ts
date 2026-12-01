@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { audioMimeType, WORKSPACE_AUDIO_PREVIEW_EXTENSIONS } from "./mediaPreview.ts";
 import {
   filePreviewKind,
   decodeFilePreviewText,
@@ -160,6 +161,18 @@ describe("workspace file previews", () => {
     expect(hostPreviewMimeTypeFromExtension(".toString")).toBeNull();
     expect(hostPreviewMimeTypeFromExtension(".__proto__")).toBeNull();
     expect(hostPreviewMimeTypeFromExtension(".webm-audio")).toBe("audio/webm");
+    expect(WORKSPACE_AUDIO_PREVIEW_EXTENSIONS).toContain(".m4a");
+    expect(WORKSPACE_AUDIO_PREVIEW_EXTENSIONS).toContain(".webm-audio");
+    expect(audioMimeType({ name: "clip.bin", mimeType: "AUDIO/MP4 ; codecs=mp4a" })).toBe(
+      "audio/mp4",
+    );
+    expect(audioMimeType({ name: "voice.m4a", mimeType: "application/octet-stream" })).toBe(
+      "audio/mp4",
+    );
+    expect(audioMimeType({ name: "stem.flac", mimeType: "" })).toBe("audio/flac");
+    expect(audioMimeType({ name: "take.webm-audio", mimeType: "video/mp2t" })).toBe("audio/webm");
+    expect(audioMimeType({ name: "notes.mp3", mimeType: "text/plain" })).toBeNull();
+    expect(audioMimeType({ name: "index.ts", mimeType: "video/mp2t" })).toBeNull();
   });
 });
 

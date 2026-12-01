@@ -1,4 +1,9 @@
+import {
+  attachmentExtensionLabel,
+  attachmentLibraryMediaKind,
+} from "@t3tools/client-runtime/state/attachment-library";
 import type { AttachmentLibraryGroupItem, EnvironmentId } from "@t3tools/contracts";
+import { fileIconPathForMimeType } from "@t3tools/shared/mediaPreview";
 import { useGT } from "gt-react";
 import { FilmIcon, ImageOffIcon, Volume2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -9,13 +14,6 @@ import { cn } from "~/lib/utils";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { RelativeTime } from "../RelativeTime";
 import { PierreEntryIcon } from "./PierreEntryIcon";
-
-function attachmentExtensionLabel(name: string, mimeType: string): string {
-  const match = /\.([a-z0-9]{1,8})$/i.exec(name);
-  if (match?.[1]) return match[1].toUpperCase();
-  const subtype = mimeType.split("/")[1]?.split("+")[0];
-  return subtype ? subtype.toUpperCase() : "FILE";
-}
 
 export function AttachmentGalleryCard({
   environmentId,
@@ -66,9 +64,11 @@ export function AttachmentGalleryCard({
   const previewSrc = assetState._tag === "Success" ? assetState.url : null;
   const imageFailed =
     assetState._tag === "Failure" || (previewSrc !== null && imageErrorSrc === previewSrc);
-  const isVideo = !item.isImage && item.mimeType.startsWith("video/");
-  const isAudio = !item.isImage && item.mimeType.startsWith("audio/");
-  const extLabel = attachmentExtensionLabel(item.name, item.mimeType);
+  const mediaKind = attachmentLibraryMediaKind(item);
+  const isImage = mediaKind === "image";
+  const isVideo = mediaKind === "video";
+  const isAudio = mediaKind === "audio";
+  const extLabel = attachmentExtensionLabel(item);
 
   return (
     <button
@@ -86,7 +86,7 @@ export function AttachmentGalleryCard({
       )}
     >
       <div className="relative aspect-[4/3] w-full overflow-hidden bg-muted/35">
-        {item.isImage && item.fileAvailable && previewSrc && !imageFailed ? (
+        {isImage && item.fileAvailable && previewSrc && !imageFailed ? (
           <AttachmentImage
             name={item.name}
             mimeType={item.mimeType}
@@ -97,30 +97,43 @@ export function AttachmentGalleryCard({
             onError={() => setImageErrorSrc(previewSrc)}
             className="size-full object-cover transition-transform duration-200 group-hover/card:scale-[1.02] motion-reduce:transform-none"
           />
-        ) : item.isImage && item.fileAvailable && !imageFailed ? (
+        ) : isImage && item.fileAvailable && !imageFailed ? (
           <div className="flex size-full items-center justify-center bg-muted/40">
-            <PierreEntryIcon pathValue={item.name} kind="file" theme={resolvedTheme} />
+            <PierreEntryIcon
+              pathValue={fileIconPathForMimeType(item.name, item.mimeType)}
+              kind="file"
+              theme={resolvedTheme}
+            />
           </div>
-        ) : item.isImage ? (
+        ) : isImage ? (
           <div className="flex size-full flex-col items-center justify-center gap-1.5 px-2 text-center text-muted-foreground">
             <ImageOffIcon className="size-5 opacity-70" />
             <span className="text-2xs">{gt("Unavailable")}</span>
           </div>
         ) : (
           <div className="flex size-full flex-col items-center justify-center gap-2 px-3 text-center">
-            <span className="flex size-10 items-center justify-center rounded-xl border border-border/70 bg-background/80 text-muted-foreground shadow-xs/5">
+            <span
+              className={cn(
+                "flex size-10 items-center justify-center rounded-xl border border-border/70 bg-background/80 text-muted-foreground shadow-xs/5",
+                !item.fileAvailable && "opacity-60",
+              )}
+            >
               {isVideo ? (
                 <FilmIcon className="size-5" />
               ) : isAudio ? (
                 <Volume2Icon className="size-5" />
               ) : (
-                <PierreEntryIcon pathValue={item.name} kind="file" theme={resolvedTheme} />
+                <PierreEntryIcon
+                  pathValue={fileIconPathForMimeType(item.name, item.mimeType)}
+                  kind="file"
+                  theme={resolvedTheme}
+                />
               )}
             </span>
             <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-muted-foreground tabular-nums">
               <span>{extLabel}</span>
               <span aria-hidden="true">·</span>
-              <span>{formatBytes(item.sizeBytes)}</span>
+              <span>{item.fileAvailable ? formatBytes(item.sizeBytes) : gt("Unavailable")}</span>
             </span>
           </div>
         )}

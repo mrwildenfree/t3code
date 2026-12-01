@@ -420,7 +420,11 @@ export function AttachmentGalleryView({
           onValueChange={(values) => {
             const selected = values.find(
               (entry): entry is AttachmentLibraryKind =>
-                entry === "all" || entry === "images" || entry === "files",
+                entry === "all" ||
+                entry === "images" ||
+                entry === "video" ||
+                entry === "audio" ||
+                entry === "files",
             );
             if (selected) setKind(selected);
           }}
@@ -431,6 +435,12 @@ export function AttachmentGalleryView({
           </ToggleGroupItem>
           <ToggleGroupItem value="images">
             <T>Images</T>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="video">
+            <T>Video</T>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="audio">
+            <T>Audio</T>
           </ToggleGroupItem>
           <ToggleGroupItem value="files">
             <T>Files</T>

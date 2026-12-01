@@ -23,7 +23,7 @@ const hiddenTags = Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(1
   Schema.isMaxLength(100),
 );
 
-export const AttachmentLibraryKind = Schema.Literals(["all", "images", "files"]);
+export const AttachmentLibraryKind = Schema.Literals(["all", "images", "video", "audio", "files"]);
 export type AttachmentLibraryKind = typeof AttachmentLibraryKind.Type;
 export const AttachmentLibraryMomentTarget = Schema.Union([
   Schema.Struct({

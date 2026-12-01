@@ -2,6 +2,7 @@ import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
+  type AssetCreateUrlInput,
   AttachmentLibraryCursorExpiredError,
   type AttachmentLibraryGetUsagesInput,
   type AttachmentLibraryGroupItem,
@@ -103,6 +104,30 @@ function makeGalleryItems(count: number): ReadonlyArray<AttachmentLibraryGroupIt
 function pngResponse() {
   const bytes = Uint8Array.from(atob(SAMPLE_PNG_BASE64), (ch) => ch.charCodeAt(0));
   return new Response(bytes, { status: 200, headers: { "content-type": "image/png" } });
+}
+
+function wavResponse() {
+  const numSamples = 800;
+  const dataSize = numSamples * 2;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buf);
+  const writeAscii = (offset: number, value: string) => {
+    for (let i = 0; i < value.length; i += 1) view.setUint8(offset + i, value.charCodeAt(i));
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 8000, true);
+  view.setUint32(28, 16000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, dataSize, true);
+  return new Response(buf, { status: 200, headers: { "content-type": "audio/wav" } });
 }
 
 function galleryTestScope() {
@@ -492,5 +517,295 @@ describe("DraftAttachmentGallery & AttachmentInspectorDialog", () => {
       },
       { timeout: 10_000 },
     );
+  });
+
+  it("filters by all five uploadable media kinds and renders rich embedded inspector previews", async () => {
+    await using _cleanup = galleryTestScope();
+    await page.viewport(1280, 800);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const draftId = DraftId.make("draft-all-media-inspector");
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+
+    const mixedItems: ReadonlyArray<AttachmentLibraryGroupItem> = [
+      {
+        groupKey: "group-md",
+        attachmentType: "file",
+        isImage: false,
+        name: "architecture.md",
+        mimeType: "text/markdown",
+        sizeBytes: 256,
+        fileAvailable: true,
+        dimensions: null,
+        attachmentId: ChatAttachmentId.make("att-md"),
+        latestUsedAt: "2026-03-17T19:59:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 1,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "Docs discussion",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Review architecture markdown",
+          threadId: ThreadId.make("thread-docs"),
+          messageId: MessageId.make("msg-docs"),
+        },
+      },
+      {
+        groupKey: "group-ts",
+        attachmentType: "file",
+        isImage: false,
+        name: "classifier.ts",
+        mimeType: "video/mp2t",
+        sizeBytes: 128,
+        fileAvailable: true,
+        dimensions: null,
+        attachmentId: ChatAttachmentId.make("att-ts"),
+        latestUsedAt: "2026-03-17T19:58:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 1,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "TS source check",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Fix ts mime classification",
+          threadId: ThreadId.make("thread-ts"),
+          messageId: MessageId.make("msg-ts"),
+        },
+      },
+      {
+        groupKey: "group-mov",
+        attachmentType: "file",
+        isImage: false,
+        name: "walkthrough.mov",
+        mimeType: "application/octet-stream",
+        sizeBytes: 4096,
+        fileAvailable: true,
+        dimensions: null,
+        attachmentId: ChatAttachmentId.make("att-mov"),
+        latestUsedAt: "2026-03-17T19:57:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 1,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "Video demo",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Watch screen capture",
+          threadId: ThreadId.make("thread-mov"),
+          messageId: MessageId.make("msg-mov"),
+        },
+      },
+      {
+        groupKey: "group-m4a",
+        attachmentType: "file",
+        isImage: false,
+        name: "memo.m4a",
+        mimeType: "application/octet-stream",
+        sizeBytes: 2048,
+        fileAvailable: true,
+        dimensions: null,
+        attachmentId: ChatAttachmentId.make("att-m4a"),
+        latestUsedAt: "2026-03-17T19:56:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 1,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "Voice memo",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Listen to notes",
+          threadId: ThreadId.make("thread-m4a"),
+          messageId: MessageId.make("msg-m4a"),
+        },
+      },
+      {
+        groupKey: "group-bin",
+        attachmentType: "file",
+        isImage: false,
+        name: "weights.bin",
+        mimeType: "application/octet-stream",
+        sizeBytes: 8192,
+        fileAvailable: true,
+        dimensions: null,
+        attachmentId: ChatAttachmentId.make("att-bin"),
+        latestUsedAt: "2026-03-17T19:55:00.000Z",
+        firstUsedAt: AT,
+        usageCount: 1,
+        threadCount: 1,
+        latestUsage: {
+          projectId: PROJECT_ID,
+          projectTitle: "render",
+          threadTitle: "Binary weights",
+          threadArchived: false,
+          createdAt: AT,
+          promptSnippet: "Download artifact",
+          threadId: ThreadId.make("thread-bin"),
+          messageId: MessageId.make("msg-bin"),
+        },
+      },
+    ];
+
+    const recordedKinds: Array<string> = [];
+    using _env = installFakeEnvironment([], {
+      acceptCommands: true,
+      attachmentLibrary: true,
+      onFetch: (url) => {
+        if (url.pathname === "/api/assets/att-md") {
+          return new Response("# Architecture Guide\n\nRendered inside the upload inspector.\n", {
+            status: 200,
+            headers: { "content-type": "text/markdown" },
+          });
+        }
+        if (url.pathname === "/api/assets/att-ts") {
+          return new Response("export const kind: string = 'ts-source';\n", {
+            status: 200,
+            headers: { "content-type": "text/plain" },
+          });
+        }
+        if (url.pathname === "/api/assets/att-m4a") {
+          return wavResponse();
+        }
+        return pngResponse();
+      },
+    });
+    using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, (payload: AssetCreateUrlInput) => {
+      const id = payload.resource._tag === "attachment" ? payload.resource.attachmentId : "fake";
+      return Effect.succeed({ relativeUrl: `/api/assets/${id}`, expiresAt: 4_102_444_800_000 });
+    });
+    using _listRpc = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.listAttachments,
+      (payload: AttachmentLibraryListInput) => {
+        recordedKinds.push(payload.kind ?? "all");
+        const filtered = mixedItems.filter((item) => {
+          if (payload.kind === "images") return item.isImage;
+          if (payload.kind === "video") return item.attachmentId === "att-mov";
+          if (payload.kind === "audio") return item.attachmentId === "att-m4a";
+          if (payload.kind === "files") {
+            return (
+              item.attachmentId === "att-md" ||
+              item.attachmentId === "att-ts" ||
+              item.attachmentId === "att-bin"
+            );
+          }
+          return true;
+        });
+        return Effect.succeed({
+          items: filtered,
+          nextCursor: null,
+          totalCount: filtered.length,
+          revision: 1,
+        });
+      },
+    );
+    using _usagesRpc = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.getAttachmentUsages,
+      (payload: AttachmentLibraryGetUsagesInput) => {
+        const matched = mixedItems.find((entry) => entry.groupKey === payload.groupKey)!;
+        return Effect.succeed({
+          groupKey: matched.groupKey,
+          attachmentType: matched.attachmentType,
+          isImage: matched.isImage,
+          name: matched.name,
+          mimeType: matched.mimeType,
+          sizeBytes: matched.sizeBytes,
+          fileAvailable: matched.fileAvailable,
+          dimensions: matched.dimensions,
+          representativeAttachmentId: matched.attachmentId,
+          totalUsages: matched.usageCount,
+          totalThreads: matched.threadCount,
+          nextCursor: null,
+          usages: [],
+        });
+      },
+    );
+
+    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    await router.load();
+    await using _screen = await render(<AppRoot router={router} />, { router: false });
+
+    await expect.element(page.getByText("architecture.md")).toBeVisible();
+
+    for (const [label, expectedKind, expectedFile] of [
+      ["Video", "video", "walkthrough.mov"],
+      ["Audio", "audio", "memo.m4a"],
+      ["Files", "files", "classifier.ts"],
+      ["All", "all", "architecture.md"],
+    ] as const) {
+      await userEvent.click(page.getByRole("button", { name: label, exact: true }));
+      await vi.waitFor(() => {
+        expect(recordedKinds).toContain(expectedKind);
+      });
+      await expect.element(page.getByText(expectedFile)).toBeVisible();
+    }
+
+    // 1. Markdown renders inside embedded AttachmentFilePreview without duplicate header chrome.
+    await userEvent.click(
+      page.getByRole("button", { name: "Inspect architecture.md from Docs discussion" }),
+    );
+    await expect.element(page.getByText("Rendered inside the upload inspector.")).toBeVisible();
+    const embeddedStage = document.querySelector<HTMLElement>(
+      '[data-attachment-embedded-preview="true"]',
+    )!;
+    expect(embeddedStage).not.toBeNull();
+    expect(embeddedStage.textContent).not.toContain("Attachment");
+    expect(embeddedStage.querySelector('[aria-label="Save file"]')).toBeNull();
+    await expect.element(page.getByRole("button", { name: "Show markdown source" })).toBeVisible();
+
+    // 2. `.ts` labeled `video/mp2t` renders source text preview (never `<video>`).
+    await userEvent.click(page.getByRole("button", { name: "Next upload" }));
+    await expect.element(page.getByRole("button", { name: "Copy contents" })).toBeVisible();
+    await vi.waitFor(() => {
+      const diffHost = document.querySelector<HTMLElement>(
+        '[data-attachment-embedded-preview="true"] diffs-container',
+      );
+      expect(diffHost).not.toBeNull();
+      expect(diffHost?.shadowRoot?.textContent).toContain("ts-source");
+    });
+    expect(document.querySelector('[data-attachment-inspector="true"] video')).toBeNull();
+
+    // 3. `.mov` labeled `application/octet-stream` renders video player.
+    await userEvent.click(page.getByRole("button", { name: "Next upload" }));
+    await vi.waitFor(() => {
+      const video = document.querySelector<HTMLVideoElement>(
+        '[data-attachment-inspector="true"] video',
+      );
+      expect(video).not.toBeNull();
+      expect(video?.getAttribute("aria-label")).toBe("walkthrough.mov");
+    });
+
+    // 4. `.m4a` labeled `application/octet-stream` renders inline audio player (`InlineAudioPreview`).
+    await userEvent.click(page.getByRole("button", { name: "Next upload" }));
+    await expect
+      .element(
+        page.getByRole("button", {
+          name: /^(?:Loading|Play|Audio unavailable\. Retry) memo\.m4a$/,
+        }),
+      )
+      .toBeVisible();
+    await vi.waitFor(() => {
+      const audio = document.querySelector<HTMLAudioElement>(
+        '[data-attachment-inspector="true"] audio[aria-label="memo.m4a"]',
+      );
+      expect(audio).not.toBeNull();
+    });
+
+    // 5. Unsupported binary `.bin` renders clear download fallback.
+    await userEvent.click(page.getByRole("button", { name: "Next upload" }));
+    await expect.element(page.getByText("Download to open in another app.")).toBeVisible();
   });
 });

@@ -5,7 +5,73 @@ import type {
   AttachmentLibraryListInput,
   AttachmentLibraryListResult,
 } from "@t3tools/contracts";
+import { binaryPreviewKind, filePreviewKind, officePreviewKind } from "@t3tools/shared/filePreview";
+import { GENERIC_MIME_TYPES } from "@t3tools/shared/image";
+import { audioMimeType } from "@t3tools/shared/mediaPreview";
+import { videoMimeType } from "@t3tools/shared/video";
 import { formatAttachmentSize } from "./attachments.ts";
+
+export type AttachmentLibraryMediaKind = "image" | "video" | "audio" | "file";
+
+export function attachmentLibraryMediaKind(
+  item: Pick<AttachmentLibraryGroupItem, "isImage" | "attachmentType" | "name" | "mimeType">,
+): AttachmentLibraryMediaKind {
+  if (item.isImage) return "image";
+  if (item.attachmentType === "file" && videoMimeType(item) !== null) return "video";
+  if (item.attachmentType === "file" && audioMimeType(item) !== null) return "audio";
+  return "file";
+}
+
+export function attachmentExtensionLabel(
+  item: Pick<AttachmentLibraryGroupItem, "name" | "mimeType">,
+): string {
+  const officeKind = officePreviewKind(item);
+  if (officeKind) return officeKind.toUpperCase();
+  if (/\.webm-audio$/i.test(item.name)) return "WEBM";
+  const extMatch = /\.([a-z0-9]{1,8})$/i.exec(item.name);
+  const binaryKind = binaryPreviewKind(item);
+  if (binaryKind) {
+    return extMatch?.[1]
+      ? extMatch[1].toUpperCase()
+      : binaryKind === "sqlite"
+        ? "SQLITE"
+        : "ARCHIVE";
+  }
+  const previewKind = filePreviewKind(item);
+  if (previewKind === "pdf") return "PDF";
+  if (extMatch?.[1]) return extMatch[1].toUpperCase();
+  switch (previewKind) {
+    case "html":
+      return "HTML";
+    case "markdown":
+      return "MD";
+    case "mermaid":
+      return "MMD";
+    case "font":
+      return "FONT";
+    case "audio":
+      return "AUDIO";
+    case "video":
+      return "VIDEO";
+    case "image":
+      return "IMG";
+    default:
+      break;
+  }
+  const normalizedMime = item.mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const subtype = normalizedMime.split("/")[1]?.split("+")[0]?.trim();
+  if (
+    subtype &&
+    subtype.length <= 12 &&
+    !GENERIC_MIME_TYPES.has(normalizedMime) &&
+    subtype !== "octet-stream" &&
+    subtype !== "plain" &&
+    !subtype.startsWith("vnd.")
+  ) {
+    return subtype.toUpperCase();
+  }
+  return "FILE";
+}
 
 function normalizeAttachmentLibraryHiddenTags(
   hiddenTags: ReadonlyArray<string> | null | undefined,

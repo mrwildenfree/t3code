@@ -13,8 +13,10 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
   applyAttachmentLibraryPage,
+  attachmentExtensionLabel,
   attachmentLibraryFileLabel,
   attachmentLibraryFilters,
+  attachmentLibraryMediaKind,
 } from "./attachmentLibrary.ts";
 
 const decodeSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
@@ -97,5 +99,62 @@ describe("attachment library pages", () => {
       attachmentLibraryFilters({ includeArchived: false, kind: "images", query: "a".repeat(201) }),
     ).toEqual({ includeArchived: false, kind: "images", query: "a".repeat(200) });
     expect(attachmentLibraryFileLabel(item("one"))).toBe("text/plain · 1 KB");
+  });
+
+  it("classifies uploadable media kinds and formats extension labels consistently", () => {
+    expect(
+      attachmentLibraryMediaKind({
+        isImage: false,
+        attachmentType: "file",
+        name: "index.ts",
+        mimeType: "video/mp2t",
+      }),
+    ).toBe("file");
+    expect(attachmentExtensionLabel({ name: "index.ts", mimeType: "video/mp2t" })).toBe("TS");
+
+    expect(
+      attachmentLibraryMediaKind({
+        isImage: false,
+        attachmentType: "file",
+        name: "capture.mov",
+        mimeType: "application/octet-stream",
+      }),
+    ).toBe("video");
+    expect(
+      attachmentExtensionLabel({ name: "capture.mov", mimeType: "application/octet-stream" }),
+    ).toBe("MOV");
+
+    expect(
+      attachmentLibraryMediaKind({
+        isImage: false,
+        attachmentType: "file",
+        name: "memo.m4a",
+        mimeType: "application/octet-stream",
+      }),
+    ).toBe("audio");
+    expect(
+      attachmentExtensionLabel({ name: "memo.m4a", mimeType: "application/octet-stream" }),
+    ).toBe("M4A");
+
+    expect(
+      attachmentLibraryMediaKind({
+        isImage: false,
+        attachmentType: "file",
+        name: "take.webm-audio",
+        mimeType: "",
+      }),
+    ).toBe("audio");
+    expect(attachmentExtensionLabel({ name: "take.webm-audio", mimeType: "" })).toBe("WEBM");
+
+    expect(
+      attachmentExtensionLabel({
+        name: "download",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      }),
+    ).toBe("DOCX");
+    expect(attachmentExtensionLabel({ name: "download", mimeType: "application/pdf" })).toBe("PDF");
+    expect(
+      attachmentExtensionLabel({ name: "weights", mimeType: "application/octet-stream" }),
+    ).toBe("FILE");
   });
 });

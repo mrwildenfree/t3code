@@ -274,7 +274,7 @@ import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrom
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import {
   resolveSidebarMediaScope,
-  SidebarSearchImageDropdown,
+  SidebarSearchMediaDropdown,
   SidebarSearchMediaResults,
 } from "./sidebar/SidebarSearchMedia";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
@@ -1613,7 +1613,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     if (event.key === "Escape" && searchMediaDropdownOpen) {
       const dropdownVisible =
-        document.querySelector('[data-sidebar-search-image-dropdown="true"]') !== null;
+        document.querySelector('[data-sidebar-search-media-dropdown="true"]') !== null;
       setSearchMediaDropdownOpen(false);
       if (dropdownVisible) {
         event.preventDefault();
@@ -3461,14 +3461,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   related &&
                   (threadSearchBoxRef.current?.contains(related) ||
                     document
-                      .querySelector('[data-sidebar-search-image-dropdown="true"]')
+                      .querySelector('[data-sidebar-search-media-dropdown="true"]')
                       ?.contains(related))
                 ) {
                   return;
                 }
                 if (
                   related !== null ||
-                  document.querySelector('[data-sidebar-search-image-dropdown="true"]') === null
+                  document.querySelector('[data-sidebar-search-media-dropdown="true"]') === null
                 ) {
                   setSearchMediaDropdownOpen(false);
                 }
@@ -3479,7 +3479,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
-            <SidebarSearchImageDropdown
+            <SidebarSearchMediaDropdown
               mediaScope={sidebarMediaScope}
               open={searchMediaDropdownOpen && !isSearchingThreads && !projectScopeMenuState.open}
               anchorRef={threadSearchHeaderRowRef}

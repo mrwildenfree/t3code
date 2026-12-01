@@ -582,3 +582,66 @@ it.effect(
       assert.strictEqual(collected.length, 30);
     }).pipe(Effect.provide(fixture)),
 );
+
+it.effect(
+  "partitions images, video, audio, and files cleanly including generic MIMEs and .ts sources",
+  () =>
+    Effect.gen(function* () {
+      const { library, write, message } = yield* setup;
+      const entries = [
+        file("img-png", 10, "shot.png", "image/png", "image"),
+        file("img-svg", 10, "logo.svg", "application/octet-stream"),
+        file("vid-mp4", 10, "demo.mp4", "video/mp4"),
+        file("vid-mov-generic", 10, "screen.mov", "application/octet-stream"),
+        file("vid-webm-generic", 10, "clip.webm", "binary/octet-stream"),
+        file("aud-mp3", 10, "voice.mp3", "audio/mpeg"),
+        file("aud-m4a-generic", 10, "memo.m4a", "application/octet-stream"),
+        file("aud-flac-generic", 10, "stem.flac", "application/unknown"),
+        file("file-ts-mp2t", 10, "index.ts", "video/mp2t"),
+        file("file-ts-dlna", 10, "types.ts", "video/vnd.dlna.mpeg-tts"),
+        file("file-pdf", 10, "spec.pdf", "application/pdf"),
+        file("file-md", 10, "README.md", "text/markdown"),
+        file(
+          "file-docx",
+          10,
+          "brief.docx",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        file("file-zip", 10, "bundle.zip", "application/zip"),
+        file("file-sqlite", 10, "state.sqlite", "application/vnd.sqlite3"),
+        file("file-woff2", 10, "font.woff2", "font/woff2"),
+        file("file-bin", 10, "weights.bin", "application/octet-stream"),
+      ];
+      for (const entry of entries) {
+        yield* write(entry.id, entry.id);
+      }
+      yield* message("m-kinds", "t", entries, "All media kinds");
+
+      const idsFor = (kind: "all" | "images" | "video" | "audio" | "files") =>
+        library
+          .list({ kind, limit: 50 })
+          .pipe(Effect.map((res) => res.items.map((item) => item.attachmentId).toSorted()));
+
+      const images = yield* idsFor("images");
+      const video = yield* idsFor("video");
+      const audio = yield* idsFor("audio");
+      const files = yield* idsFor("files");
+      const all = yield* idsFor("all");
+
+      assert.deepStrictEqual(images, ["img-png", "img-svg"]);
+      assert.deepStrictEqual(video, ["vid-mov-generic", "vid-mp4", "vid-webm-generic"]);
+      assert.deepStrictEqual(audio, ["aud-flac-generic", "aud-m4a-generic", "aud-mp3"]);
+      assert.deepStrictEqual(files, [
+        "file-bin",
+        "file-docx",
+        "file-md",
+        "file-pdf",
+        "file-sqlite",
+        "file-ts-dlna",
+        "file-ts-mp2t",
+        "file-woff2",
+        "file-zip",
+      ]);
+      assert.deepStrictEqual([...images, ...video, ...audio, ...files].toSorted(), all);
+    }).pipe(Effect.provide(fixture)),
+);

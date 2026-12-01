@@ -1,5 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
+  type AssetCreateUrlInput,
   type AttachmentLibraryGetUsagesInput,
   type AttachmentLibraryGroupItem,
   type AttachmentLibraryListInput,
@@ -194,7 +195,7 @@ it("keeps the search query and results after opening a result", async () => {
   await expect.element(results.getByRole("option")).toHaveLength(2);
 });
 
-it("reveals an image selector dropdown when sidebar Search is focused", async () => {
+it("reveals recent uploads across all media types when sidebar Search is focused", async () => {
   using _scope = sidebarSearchMediaScope();
   const thread = threadWithHistory("alpha-thread", 1);
   const items = [
@@ -208,17 +209,33 @@ it("reveals an image selector dropdown when sidebar Search is focused", async ()
       usageCount: 2,
     }),
     makeMediaItem({
-      id: "dark-preview",
-      name: "dark-preview.png",
-      mimeType: "image/png",
-      isImage: true,
+      id: "clip",
+      name: "demo-clip.mov",
+      mimeType: "application/octet-stream",
+      isImage: false,
+      threadId: thread.id,
+      threadTitle: thread.title,
+    }),
+    makeMediaItem({
+      id: "audio",
+      name: "voice-note.m4a",
+      mimeType: "application/octet-stream",
+      isImage: false,
+      threadId: thread.id,
+      threadTitle: thread.title,
+    }),
+    makeMediaItem({
+      id: "source",
+      name: "handler.ts",
+      mimeType: "video/mp2t",
+      isImage: false,
       threadId: thread.id,
       threadTitle: thread.title,
     }),
     makeMediaItem({
       id: "notes",
-      name: "design-notes.pdf",
-      mimeType: "application/pdf",
+      name: "design-notes.md",
+      mimeType: "text/markdown",
       isImage: false,
       threadId: thread.id,
       threadTitle: thread.title,
@@ -229,11 +246,24 @@ it("reveals an image selector dropdown when sidebar Search is focused", async ()
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
     attachmentLibrary: true,
-    onFetch: (url) => (url.pathname === "/api/assets/fake" ? pngResponse() : null),
+    onFetch: (url) => {
+      if (url.pathname === "/api/assets/fake") return pngResponse();
+      if (url.pathname === "/api/assets/markdown") {
+        return new Response("# Design Notes\n\nAll uploadable types work.\n", {
+          status: 200,
+          headers: { "content-type": "text/markdown" },
+        });
+      }
+      return null;
+    },
   });
-  using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, () =>
-    Effect.succeed({ relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 }),
-  );
+  using _assetRpc = answerRpc(WS_METHODS.assetsCreateUrl, (payload: AssetCreateUrlInput) => {
+    const assetPath =
+      payload.resource._tag === "attachment" && payload.resource.attachmentId === "notes"
+        ? "/api/assets/markdown"
+        : "/api/assets/fake";
+    return Effect.succeed({ relativeUrl: assetPath, expiresAt: 4_102_444_800_000 });
+  });
   using _listRpc = answerRpc(
     ORCHESTRATION_V2_WS_METHODS.listAttachments,
     (payload: AttachmentLibraryListInput) => {
@@ -271,38 +301,38 @@ it("reveals an image selector dropdown when sidebar Search is focused", async ()
   const search = screen.getByRole("combobox", { name: "Search threads" });
   await userEvent.click(search);
 
-  await expect.element(page.getByText("Recent images")).toBeVisible();
-  expect(document.querySelector('[data-sidebar-search-image-dropdown="true"]')).not.toBeNull();
-  expect(recordedListInputs.some((entry) => entry.kind === "images" && entry.limit === 6)).toBe(
-    true,
-  );
+  await expect.element(page.getByText("Recent uploads")).toBeVisible();
+  expect(document.querySelector('[data-sidebar-search-media-dropdown="true"]')).not.toBeNull();
+  expect(recordedListInputs.some((entry) => entry.kind === "all" && entry.limit === 6)).toBe(true);
   await expect.element(page.getByRole("button", { name: /hero-banner\.png/ })).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: /design-notes\.pdf/ }))
-    .not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /demo-clip\.mov/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /voice-note\.m4a/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /handler\.ts/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /design-notes\.md/ })).toBeVisible();
 
   await userEvent.keyboard("{Escape}");
   await vi.waitFor(() => {
-    expect(document.querySelector('[data-sidebar-search-image-dropdown="true"]')).toBeNull();
+    expect(document.querySelector('[data-sidebar-search-media-dropdown="true"]')).toBeNull();
   });
   await expect.element(search).toHaveValue("");
 
   await userEvent.click(search);
-  await expect.element(page.getByText("Recent images")).toBeVisible();
+  await expect.element(page.getByText("Recent uploads")).toBeVisible();
 
-  await userEvent.click(page.getByRole("button", { name: /hero-banner\.png/ }));
+  await userEvent.click(page.getByRole("button", { name: /design-notes\.md/ }));
   await expect.element(page.getByText("Conversation moments")).toBeVisible();
+  await expect.element(page.getByText("All uploadable types work.")).toBeVisible();
   await vi.waitFor(() => {
-    expect(document.querySelector('[data-sidebar-search-image-dropdown="true"]')).toBeNull();
+    expect(document.querySelector('[data-sidebar-search-media-dropdown="true"]')).toBeNull();
   });
 
   await userEvent.keyboard("{Escape}");
   await expect.element(page.getByText("Conversation moments")).not.toBeInTheDocument();
 
   await userEvent.click(search);
-  await expect.element(page.getByText("Recent images")).toBeVisible();
+  await expect.element(page.getByText("Recent uploads")).toBeVisible();
   const dropdown = document.querySelector<HTMLElement>(
-    '[data-sidebar-search-image-dropdown="true"]',
+    '[data-sidebar-search-media-dropdown="true"]',
   )!;
   const viewAllButton = Array.from(dropdown.querySelectorAll("button")).find((button) =>
     button.textContent?.includes("View all"),
@@ -311,7 +341,7 @@ it("reveals an image selector dropdown when sidebar Search is focused", async ()
 
   await vi.waitFor(() => {
     expect(document.querySelector('[data-media-gallery-dialog="true"]')).not.toBeNull();
-    expect(useMediaGalleryStore.getState().galleryModal.initialKind).toBe("images");
+    expect(useMediaGalleryStore.getState().galleryModal.initialKind).toBe("all");
   });
 
   await userEvent.keyboard("{Escape}");
@@ -409,12 +439,12 @@ it("shows matching uploads above thread search results without altering thread l
   const results = screen.getByRole("listbox", { name: "Thread search results" });
 
   await userEvent.click(search);
-  await expect.element(page.getByText("Recent images")).toBeVisible();
+  await expect.element(page.getByText("Recent uploads")).toBeVisible();
 
   await userEvent.fill(search, "hero");
 
   await vi.waitFor(() => {
-    expect(document.querySelector('[data-sidebar-search-image-dropdown="true"]')).toBeNull();
+    expect(document.querySelector('[data-sidebar-search-media-dropdown="true"]')).toBeNull();
     expect(document.querySelector('[data-sidebar-search-media-results="true"]')).not.toBeNull();
     expect(
       recordedListInputs.some(
